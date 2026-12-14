@@ -1,0 +1,29 @@
+test_assign_valid (test_product_schema.ProductSchemaTests.test_assign_valid) ... ok
+test_backup_consistency (test_product_schema.ProductSchemaTests.test_backup_consistency) ... ok
+test_cache_scope (test_product_schema.ProductSchemaTests.test_cache_scope) ... ok
+test_cross_cycle (test_product_schema.ProductSchemaTests.test_cross_cycle) ... ok
+test_cross_member (test_product_schema.ProductSchemaTests.test_cross_member) ... ok
+test_cross_milestone (test_product_schema.ProductSchemaTests.test_cross_milestone) ... ok
+test_cross_scope_insert (test_product_schema.ProductSchemaTests.test_cross_scope_insert) ... ok
+test_delete_cycle_sets_null (test_product_schema.ProductSchemaTests.test_delete_cycle_sets_null) ... ok
+test_document_cascade (test_product_schema.ProductSchemaTests.test_document_cascade) ... ok
+test_document_cross_project (test_product_schema.ProductSchemaTests.test_document_cross_project) ... ok
+test_document_cycle (test_product_schema.ProductSchemaTests.test_document_cycle) ... ok
+test_document_self_parent (test_product_schema.ProductSchemaTests.test_document_self_parent) ... ok
+test_external_issue_unique (test_product_schema.ProductSchemaTests.test_external_issue_unique) ... ok
+test_invalid_cycle_dates (test_product_schema.ProductSchemaTests.test_invalid_cycle_dates) ... ok
+test_migration_preserves_old_tasks (test_product_schema.ProductSchemaTests.test_migration_preserves_old_tasks) ... ok
+test_workspace_cascade_new_tables (test_product_schema.ProductSchemaTests.test_workspace_cascade_new_tables) ... ok
+test_cascade (test_schema.SchemaTests.test_cascade) ... ok
+test_completion (test_schema.SchemaTests.test_completion) ... ok
+test_cross_project_label (test_schema.SchemaTests.test_cross_project_label) ... ok
+test_duplicate_number (test_schema.SchemaTests.test_duplicate_number) ... ok
+test_foreign_key (test_schema.SchemaTests.test_foreign_key) ... ok
+test_persistence (test_schema.SchemaTests.test_persistence) ... ok
+test_rollback (test_schema.SchemaTests.test_rollback) ... ok
+test_unique_prefix (test_schema.SchemaTests.test_unique_prefix) ... ok
+
+----------------------------------------------------------------------
+Ran 24 tests in 6.063s
+
+OK

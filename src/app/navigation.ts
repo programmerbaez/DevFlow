@@ -1,0 +1,3 @@
+import { LayoutDashboard, FolderKanban, ListChecks, Kanban, CalendarRange, Map, BookOpen, Github, Settings, Inbox } from 'lucide-react';
+export const navigation = [
+{ path:'/', label:'Inicio', icon:LayoutDashboard },{path:'/tasks',label:'Mis tareas',icon:ListChecks},{path:'/inbox',label:'Bandeja de entrada',icon:Inbox},{path:'/projects',label:'Proyectos',icon:FolderKanban},{path:'/boards',label:'Tableros',icon:Kanban},{path:'/cycles',label:'Ciclos y sprints',icon:CalendarRange},{path:'/roadmap',label:'Roadmap',icon:Map},{path:'/documents',label:'Documentación',icon:BookOpen},{path:'/integrations',label:'Integraciones',icon:Github},{path:'/settings',label:'Configuración',icon:Settings}];

@@ -1,0 +1,119 @@
+# DevFlow 1.0.0 — candidata de código fuente
+
+Centro de gestión de proyectos de software local-first, gratuito y de código abierto. Desarrollador: **Andrés Báez**. Licencia MIT. Aplicación de escritorio Rust + Tauri + React + SQLite.
+
+> Esta entrega incorpora módulos de las doce etapas iniciales y las principales áreas del roadmap. No es un instalador ni una release nativa certificada. La compilación y las pruebas completas corresponden al entorno de destino. Consulta `docs/VERIFICACION.md` y las limitaciones de este README.
+
+## Características implementadas en el código
+
+- Asistente inicial sin cuenta ni conexión obligatoria. Espacios de trabajo aislados, proyectos, archivo/restauración y responsables locales.
+- Gestión de incidencias: secuencias por proyecto, tipos, prioridades, estimaciones, fechas, etiquetas, responsables, ciclos y hitos.
+- Tablero Kanban con arrastrar y soltar, orden persistente, alternativa mediante selectores de estado y filtros.
+- Dashboard, resumen del proyecto, búsqueda global, bandeja de vencimientos y actividad, estadísticas de progreso, velocidad y burndown retrospectivo.
+- Planificación de ciclos y sprints, hitos y versiones, asignación de tareas existentes y nuevas.
+- Documentos jerárquicos con editor Markdown, bloques reordenables, tablas, listas de verificación y vista previa. Sin HTML remoto ni carga de imágenes remotas.
+- GitHub REST: consulta de repositorios públicos o privados, vinculación, caché local de issues, PR, commits, ramas, releases, milestones y ejecuciones de Actions; importación idempotente y actualización explícita de incidencias vinculadas. GitHub Projects v2 mediante GraphQL (lectura).
+- Automatizaciones locales: al entrar una tarea a un estado, asignar una prioridad; reglas activables por proyecto.
+- Preferencias persistentes (tema, acento, idioma, selección, barra lateral, última vista), respaldo/restauración de SQLite y exportación/importación de espacios como copias independientes.
+
+## Requisitos de desarrollo
+
+Objetivo prioritario: **MacBook Pro A1707, macOS Monterey 12.7.6, Intel x86_64**. Otros objetivos: macOS 12+ Apple Silicon y Windows 10+ x64; ARM64 como objetivo adicional. No se ha compilado ni probado nativamente en esta entrega.
+
+- Node.js compatible con tu sistema (requisito de manifiesto >=18.18; utiliza una versión mantenida que funcione en Monterey), npm.
+- Rust/Cargo y toolchain compatible con el SDK y dependencias resueltas. `rust-version` declara el mínimo de la base, no garantiza el MSRV de las dependencias transitivas.
+- macOS: Xcode Command Line Tools y SDK compatible. MacPorts opcional para herramientas de compilación cruzada.
+- Windows nativo: herramientas de compilación MSVC y Windows SDK; WebView2. NSIS se utiliza para el instalador.
+- Windows desde macOS: `cargo-xwin`, LLVM/clang y `makensis` configurados. No se instalan herramientas globales automáticamente.
+
+No requiere Homebrew, Docker, Electron, un servidor de base de datos, cuenta o variables de entorno para las funciones locales. Python solo sirve para las pruebas SQL opcionales.
+
+## Iniciar
+
+Descomprime el ZIP en una carpeta nueva. Si ya utilizaste una versión anterior, cierra todas sus instancias y crea una copia de tus datos antes de migrar.
+
+```bash
+cd DevFlow
+bash scripts/check-env.sh
+npm install
+npm run dev
+```
+
+`npm run dev` abre la aplicación nativa de Tauri; espera el tiempo de la primera compilación. Si tienes un `package-lock.json` validado, prefiere `npm ci`. La versión web (`npm run dev:web`) no tiene acceso al backend SQLite; no es una aplicación alternativa funcional en el navegador.
+
+La primera ejecución genera la base de datos en la carpeta de datos de aplicación del sistema operativo. No borres ni reemplaces esa base de datos si falla la compilación.
+
+## Comprobaciones
+
+```bash
+npm run check
+npm run test
+npm run build:web
+cd src-tauri
+cargo test
+cargo fmt --all -- --check
+```
+
+Desde la raíz, opcionalmente:
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
+La primera resolución de dependencias genera `package-lock.json` y `src-tauri/Cargo.lock`. Consérvalos en Git después de validar la compilación. Esta entrega fija dependencias directas, pero no contiene lockfiles inventados o no resueltos.
+
+## Compilar para distribución
+
+macOS (arquitectura nativa):
+
+```bash
+bash scripts/build-macos.sh
+```
+
+macOS Intel explícito (requiere target Rust instalado):
+
+```bash
+npm run build -- --target x86_64-apple-darwin --bundles app,dmg
+```
+
+Windows x64 desde macOS (mismo mecanismo utilizado en el proyecto POS):
+
+```bash
+npm run build -- --runner cargo-xwin --target x86_64-pc-windows-msvc --bundles nsis
+```
+
+O `bash scripts/build-windows.sh`. En Windows nativo: `powershell -ExecutionPolicy Bypass -File scripts/build-windows.ps1`. Esta opción no cambia la política global del sistema. Para ARM64, utiliza el target correspondiente únicamente si tu toolchain y dependencias lo soportan. Los scripts muestran rutas de artefactos. Los instaladores macOS y Windows se generan por separado; no son un único ejecutable universal.
+
+Los paquetes no están firmados/notarizados en esta entrega. Para una distribución pública profesional configura firma y notarización según los requisitos de Apple y firma de código de Windows. El instalador Windows usa el bootstrapper de WebView2, que puede necesitar conexión si el runtime no está presente.
+
+## GitHub
+
+1. Crea o selecciona un proyecto local.
+2. En Integraciones, introduce `owner/repository`, una URL HTTPS de GitHub o una URL SSH válida.
+3. Para consultar repositorios privados, crea un token personal de GitHub con los mínimos permisos de lectura y selecciona solo los repositorios necesarios. No compartas ni pegues el token en archivos del proyecto, issues, logs o chats.
+4. Conecta la cuenta en DevFlow. El token permanece en memoria durante la sesión, no se guarda en disco. Los repositorios públicos también pueden consultarse sin token.
+5. Sincroniza manualmente. La aplicación conserva la caché en SQLite. Importa una incidencia; si ya existe la tarea vinculada, puedes actualizarla explícitamente desde la caché.
+6. Para GitHub Projects v2, selecciona propietario, tipo (usuario/organización) y número del tablero. La cuenta/token debe tener los permisos de Projects pertinentes.
+
+La integración no modifica repositorios, no hace push y no publica cambios remotos. La consulta REST está limitada a 300 registros por tipo y 500 repositorios por sesión de consulta. GitHub Projects consulta hasta 300 elementos. Las categorías que fallan conservan su caché anterior, salvo cuando se cambia el repositorio vinculado. Consulta `docs/GITHUB_INTEGRATION.md`.
+
+## Datos, respaldo e intercambio
+
+Ruta prevista en macOS: `~/Library/Application Support/com.andresbaez.devflow/devflow.sqlite3`. La ubicación exacta se muestra en Configuración. SQLite está incluido mediante `rusqlite` y usa WAL. La migración 002 conserva datos del esquema 001. No muevas solo el archivo principal mientras la aplicación esté abierta; crea una copia mediante Configuración.
+
+La restauración de una copia requiere que el esquema coincida con la versión actual y crea antes un respaldo preventivo. Los respaldos están en la subcarpeta `backups`. En `exports` se guardan paquetes JSON de espacios de trabajo: la importación crea un espacio independiente, remapea las referencias y no modifica los espacios existentes. No incluye caché GitHub ni token. El límite es 10 MB por paquete. Los datos no están cifrados; comparte únicamente información autorizada.
+
+## Limitaciones y decisiones explícitas
+
+- Candidata no compilada en este entorno: no hay Rust/Cargo y no se pudo completar la instalación npm. La compatibilidad real de Monterey, WebView2, Intel, Apple Silicon y Windows debe verificarse en cada plataforma. No se han probado APIs reales de GitHub ni se incluyen instaladores.
+- GitHub usa token personal en memoria, sin OAuth Device Flow ni Keychain/Credential Manager persistente. Sin webhooks, sincronización incremental automática, escrituras remotas ni resolución bidireccional de conflictos.
+- La colaboración es intercambio manual de copias y responsables locales; no hay cuentas compartidas, fusión automática, servidor de colaboración ni edición simultánea.
+- El editor es un editor Markdown por bloques, no un clon completo de Notion (sin bloques de bases de datos, multimedia remota o colaboración en vivo).
+- Las automatizaciones tienen un disparador por estado y una acción de prioridad. No existe un motor general de workflows, temporizadores o scripts.
+- El roadmap presenta hitos ordenados por fecha; no tiene dependencias entre tareas ni Gantt. Las métricas usan alcance y fechas de finalización actuales, no un historial íntegro de cambios/reaperturas. El gráfico de burndown cubre hasta 366 días.
+- La interfaz carga una instantánea local tras cambios; para bases de datos masivas conviene añadir paginación y consultas agregadas específicas. No existen mediciones de CPU/RAM ni certificación de accesibilidad. La localización inglesa es funcional en la interfaz principal; algunos errores de Rust y etiquetas técnicas están en español.
+- No hay telemetría propia ni autoupdater remoto. Las auditorías de dependencias y firma deben realizarse antes de producción.
+
+## Documentación
+
+`AGENTS.md` · `STRUCTURE.md` · `ROADMAP.md` · `CHANGELOG.md` · `SECURITY.md` · `PRIVACIDAD.md` · `CONTRIBUTING.md` · `docs/VERIFICACION.md` · `docs/SQLITE.md` · `docs/GITHUB_INTEGRATION.md`.
