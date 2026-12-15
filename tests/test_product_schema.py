@@ -2,6 +2,7 @@
 import pathlib, sqlite3, tempfile, unittest
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 V1, V2 = [(ROOT / 'src-tauri/migrations' / f).read_text() for f in ('001_initial.sql','002_productivity.sql')]
+V3 = (ROOT / 'src-tauri/migrations' / '003_dynamic_boards_github.sql').read_text()
 
 class ProductSchemaTests(unittest.TestCase):
     def setUp(self):
@@ -14,11 +15,46 @@ class ProductSchemaTests(unittest.TestCase):
         self.db.executescript("INSERT INTO workspaces(id,name) VALUES ('w','One'),('w2','Two'); INSERT INTO projects(id,workspace_id,name,prefix) VALUES ('p','w','Project','DEV'),('p2','w2','Other','ALT'); INSERT INTO tasks(id,project_id,number,title) VALUES ('t','p',1,'Existing task');")
         self.db.executescript(V2)
         self.db.executescript("INSERT INTO cycles(id,project_id,name,start_date,end_date) VALUES ('c','p','Sprint','2026-01-01','2026-01-14'),('c2','p2','Other','2026-01-01','2026-01-14'); INSERT INTO milestones(id,project_id,name) VALUES ('m','p','Release'),('m2','p2','Other'); INSERT INTO members(id,workspace_id,name) VALUES ('u','w','Dev'),('u2','w2','Other'); INSERT INTO documents(id,project_id,title) VALUES ('d','p','Root'),('d2','p','Child'),('d3','p2','Other'); UPDATE documents SET parent_id='d' WHERE id='d2';")
+        self.db.executescript(V3)
         self.db.commit()
     def tearDown(self):
         self.db.close(); self.temp.cleanup()
     def test_migration_preserves_old_tasks(self):
-        self.assertEqual(self.db.execute("SELECT title,cycle_id FROM tasks WHERE id='t'").fetchone(), ('Existing task',None))
+        title, cycle_id, column_id = self.db.execute("SELECT title,cycle_id,column_id FROM tasks WHERE id='t'").fetchone()
+        self.assertEqual((title, cycle_id), ('Existing task',None))
+        self.assertIsNotNone(column_id)
+        self.assertEqual(self.db.execute("SELECT project_id FROM project_columns WHERE id=?", (column_id,)).fetchone()[0], 'p')
+    def test_columns_are_project_scoped(self):
+        self.assertEqual(self.db.execute("SELECT count(*) FROM project_columns WHERE project_id='p'").fetchone()[0], 6)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM project_columns WHERE project_id='p2'").fetchone()[0], 6)
+        self.assertFalse(set(r[0] for r in self.db.execute("SELECT id FROM project_columns WHERE project_id='p'")) &
+                         set(r[0] for r in self.db.execute("SELECT id FROM project_columns WHERE project_id='p2'")))
+    def test_cross_project_task_column_rejected(self):
+        other_column = self.db.execute("SELECT id FROM project_columns WHERE project_id='p2' LIMIT 1").fetchone()[0]
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute("UPDATE tasks SET column_id=? WHERE id='t'", (other_column,))
+    def test_cross_project_task_commit_association_rejected(self):
+        self.db.execute("INSERT INTO github_commits(id,project_id,repo_full_name,sha,short_sha,message) VALUES ('commit2','p2','owner/repo',?,'1234567','Other')", ('a'*40,))
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute("INSERT INTO task_commit_links(id,project_id,task_id,commit_id) VALUES ('link','p','t','commit2')")
+    def test_commit_sha_unique_per_project_and_repository(self):
+        self.db.execute("INSERT INTO github_commits(id,project_id,repo_full_name,sha,short_sha,message) VALUES ('commit','p','owner/repo',?,'1234567','Commit')", ('b'*40,))
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute("INSERT INTO github_commits(id,project_id,repo_full_name,sha,short_sha,message) VALUES ('duplicate','p','owner/repo',?,'1234567','Duplicate')", ('b'*40,))
+        self.db.execute("INSERT INTO github_commits(id,project_id,repo_full_name,sha,short_sha,message) VALUES ('other-repo','p','owner/other',?,'1234567','Other repository')", ('b'*40,))
+        self.db.execute("INSERT INTO github_commits(id,project_id,repo_full_name,sha,short_sha,message) VALUES ('other-project','p2','owner/repo',?,'1234567','Other project')", ('b'*40,))
+    def test_task_commit_many_to_many_links_and_uniqueness(self):
+        self.db.executemany("INSERT INTO github_commits(id,project_id,repo_full_name,sha,short_sha,message) VALUES (?,?,?,?,?,?)", [
+            ('commit1','p','owner/repo','c'*40,'ccccccc','One'),
+            ('commit2','p','owner/repo','d'*40,'ddddddd','Two'),
+        ])
+        self.db.execute("INSERT INTO tasks(id,project_id,number,title) VALUES ('t2','p',2,'Second task')")
+        self.db.executemany("INSERT INTO task_commit_links(id,project_id,task_id,commit_id) VALUES (?,?,?,?)", [
+            ('l1','p','t','commit1'), ('l2','p','t','commit2'), ('l3','p','t2','commit1'),
+        ])
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute("INSERT INTO task_commit_links(id,project_id,task_id,commit_id) VALUES ('duplicate','p','t','commit1')")
+        self.assertEqual(self.db.execute("SELECT count(*) FROM task_commit_links").fetchone()[0], 3)
     def test_assign_valid(self):
         self.db.execute("UPDATE tasks SET cycle_id='c',milestone_id='m',assignee_id='u' WHERE id='t'")
         self.assertEqual(self.db.execute("SELECT cycle_id,milestone_id,assignee_id FROM tasks").fetchone(),('c','m','u'))

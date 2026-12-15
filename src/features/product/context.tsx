@@ -1,6 +1,32 @@
-import {createContext,useContext} from 'react';
-import type {Data,Row,Table,Scalar} from './model';
-export type Editor={table:Table;row?:Row;defaults?:Record<string,Scalar>};
-export interface ProductContext{data:Data;workspace?:Row;project?:Row;projects:Row[];tasks:Row[];language:string;t:(es:string,en:string)=>string;word:(v:string)=>string;busy:boolean;run:(fn:()=>Promise<unknown>,message?:string)=>Promise<boolean>;refresh:()=>Promise<void>;set:(key:string,value:string)=>Promise<void>;edit:(e:Editor)=>void;remove:(table:Table,row:Row)=>void;selectProject:(id:string)=>Promise<void>}
-export const Context=createContext<ProductContext|null>(null);
-export function useProduct(){const c=useContext(Context);if(!c)throw new Error('DevFlow context');return c;}
+import { createContext, useContext } from 'react';
+import type { Data, Row, Scalar, Table } from './model';
+
+export type Editor = { table: Table; row?: Row; defaults?: Record<string, Scalar> };
+
+export interface ProductContext {
+  data: Data;
+  workspace?: Row;
+  project?: Row;
+  projects: Row[];
+  tasks: Row[];
+  columns: Row[];
+  language: string;
+  t: (es: string, en: string) => string;
+  word: (v: string) => string;
+  busy: boolean;
+  run: (fn: () => Promise<unknown>, message?: string) => Promise<boolean>;
+  refresh: () => Promise<void>;
+  set: (key: string, value: string) => Promise<void>;
+  edit: (e: Editor) => void;
+  remove: (table: Table, row: Row) => void;
+  selectProject: (id: string) => Promise<void>;
+  openTask: (taskId: string) => void;
+}
+
+export const Context = createContext<ProductContext | null>(null);
+
+export function useProduct() {
+  const c = useContext(Context);
+  if (!c) throw new Error('DevFlow context');
+  return c;
+}

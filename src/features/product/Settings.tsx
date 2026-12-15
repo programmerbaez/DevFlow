@@ -1,15 +1,1135 @@
-import {useState,useEffect} from 'react';
-import {api,text,type Row} from './model';
-import {useProduct} from './context';
-import {Title,EntityActions,Empty,ProjectRequired} from './Views';
-import type {DatabaseInfo} from '../../lib/database';
-type BackupList={directory:string;files:{name:string;bytes:number}[]};
-export function Settings(){const c=useProduct();const [storage,setStorage]=useState<DatabaseInfo|null>(null);const [backups,setBackups]=useState<BackupList|null>(null);const [error,setError]=useState('');const [restore,setRestore]=useState('');const load=async()=>{try{setStorage(await api<DatabaseInfo>('database_info'));setBackups(await api<BackupList>('list_backups'));setError('')}catch(e){setError(typeof e==='object'&&e!==null&&'message'in e?String(e.message):String(e))}};useEffect(()=>{void load()},[]);const settings=c.data.settings;return <section className="dashboard"><Title title={c.t('Configuración','Settings')} description={c.t('Tus preferencias y tus datos permanecen en este equipo.','Your preferences and data stay on this device.')}/><div className="module"><h2>{c.t('Apariencia y preferencias','Appearance and preferences')}</h2><div className="form-grid"><label>{c.t('Tema','Theme')}<select value={settings.theme??'system'} onChange={e=>void c.set('theme',e.target.value)}><option value="system">{c.t('Sistema','System')}</option><option value="light">{c.t('Claro','Light')}</option><option value="dark">{c.t('Oscuro','Dark')}</option></select></label><label>{c.t('Idioma','Language')}<select value={settings.language??'es'} onChange={e=>void c.set('language',e.target.value)}><option value="es">Español</option><option value="en">English</option></select></label><label>{c.t('Color de acento','Accent color')}<input type="color" value={settings.accent??'#7770db'} onChange={e=>void c.set('accent',e.target.value)}/></label><label className="inline-check"><input type="checkbox" checked={settings.restore_view!=='false'} onChange={e=>void c.set('restore_view',String(e.target.checked))}/>{c.t('Restaurar última vista','Restore last view')}</label></div></div><div className="module section-space"><div className="spread"><h2>{c.t('Espacios de trabajo','Workspaces')}</h2><button className="primary" onClick={()=>c.edit({table:'workspaces'})}>{c.t('Nuevo espacio','New workspace')}</button></div>{c.data.workspaces.map(w=><div className="record-row" key={w.id}><span className="color-dot" style={{background:text(w,'color')}}/><strong>{w.name}</strong><span className="muted">{w.archived_at?c.word('archived'):w.id===c.workspace?.id?c.word('active'):''}</span>{!w.archived_at&&<button onClick={()=>void c.set('workspace',w.id)}>{c.t('Seleccionar','Select')}</button>}<EntityActions table="workspaces" row={w} archive/></div>)}</div><div className="module section-space"><div className="spread"><h2>{c.t('Miembros locales','Local members')}</h2><button disabled={!c.workspace} onClick={()=>c.edit({table:'members'})}>{c.t('Añadir miembro','Add member')}</button></div><p className="muted">{c.t('Responsables para las tareas. No crean cuentas ni acceso remoto.','Task assignees. They do not create accounts or remote access.')}</p>{c.data.members.filter(m=>m.workspace_id===c.workspace?.id).map(m=><div className="record-row" key={m.id}><strong>{m.name}</strong><span className="muted">{c.word(text(m,'role'))}</span><EntityActions table="members" row={m}/></div>)}</div><div className="module section-space"><h2>{c.t('Almacenamiento y copias','Storage and backups')}</h2>{storage&&<><p className="path">{storage.path}</p><small className="muted">SQLite · WAL: {storage.journalMode} · Schema {storage.schemaVersion} · {(storage.bytes/1024).toFixed(1)} KB</small><div className="toolbar"><button onClick={()=>void c.run(()=>api('open_data_folder',{kind:'data'}))}>{c.t('Abrir carpeta de datos','Open data folder')}</button><button onClick={()=>void c.run(()=>api('open_data_folder',{kind:'backups'}))}>{c.t('Abrir respaldos','Open backups')}</button></div></>}{backups&&<p className="muted path">{c.t('Directorio de copias','Backup directory')}: {backups.directory}</p>}<div className="toolbar"><button className="primary" disabled={c.busy} onClick={()=>void c.run(()=>api('create_backup'),c.t('Copia creada','Backup created')).then(load)}>{c.t('Crear copia','Create backup')}</button><button onClick={()=>void load()}>{c.t('Actualizar lista','Refresh list')}</button></div>{backups?.files.map(f=><div className="record-row" key={f.name}><span className="path">{f.name}</span><small>{(f.bytes/1024).toFixed(1)} KB</small><button onClick={()=>setRestore(f.name)}>{c.t('Restaurar','Restore')}</button></div>)}{restore&&<div className="confirm-inline"><p>{c.t('Se reemplazarán todos los datos locales. Se creará antes una copia preventiva. ¿Continuar?','All local data will be replaced. A safety backup will be created first. Continue?')}</p><button onClick={()=>setRestore('')}>{c.t('Cancelar','Cancel')}</button><button className="danger" disabled={c.busy} onClick={()=>void c.run(()=>api('restore_backup',{name:restore}),c.t('Copia restaurada','Backup restored')).then(ok=>{if(ok){setRestore('');void load()}})}>{c.t('Confirmar restauración','Confirm restore')}</button></div>}<p className="muted">{c.t('Para transferir datos entre dispositivos, copia manualmente el archivo de respaldo a este directorio en el otro equipo y restáuralo. La restauración reemplaza, no fusiona. Los archivos no están cifrados.','To transfer data across devices, copy the backup file into this directory on the other device and restore it. Restore replaces data; it does not merge it. Files are not encrypted.')}</p>{error&&<p role="alert" className="error-banner">{error}</p>}</div><Exchange/><div className="module section-space"><h2>{c.t('Acerca de DevFlow','About DevFlow')}</h2><p>DevFlow 1.0.0 · Andrés Báez · MIT</p><p className="muted">Rust · Tauri · React · SQLite</p><p>{c.t('Versión candidata sin certificación de compilación.','Release candidate without verified native compilation.')}</p></div></section>}
-export function Automation(){const c=useProduct();const rules=c.data.rules.filter(r=>r.project_id===c.project?.id);const labels=c.data.labels.filter(r=>r.project_id===c.project?.id);return <section className="dashboard"><Title title={c.t('Automatizaciones y etiquetas','Automations and labels')} description={c.t('Reglas locales al cambiar de estado.','Local rules triggered by status changes.')}/><ProjectRequired><div className="module"><div className="spread"><h2>{c.t('Reglas','Rules')}</h2><button className="primary" onClick={()=>c.edit({table:'rules'})}>{c.t('Nueva regla','New rule')}</button></div>{rules.map(r=><div className="record-row" key={r.id}><div><strong>{r.name}</strong><p className="muted">{c.word(text(r,'trigger_status'))} → {c.t('prioridad','priority')} {c.word(text(r,'action_priority'))}</p></div><label className="inline-check"><input type="checkbox" checked={r.enabled===1} onChange={e=>void c.run(()=>api('save_entity',{table:'rules',id:r.id,scope:null,values:{enabled:e.target.checked?1:0}}))}/>{c.t('Activa','Enabled')}</label><EntityActions table="rules" row={r}/></div>)}{!rules.length&&<Empty message={c.t('Crea una regla que asigne prioridad cuando una tarea entre en un estado.','Create a rule that sets priority when a task enters a status.')}/>}<p className="muted">{c.t('Si coinciden varias reglas, se aplica una sola de forma determinista. No se ejecutan scripts ni comandos.','If several rules match, only one is applied deterministically. No scripts or commands execute.')}</p></div><div className="module section-space"><div className="spread"><h2>{c.t('Etiquetas','Labels')}</h2><button onClick={()=>c.edit({table:'labels'})}>{c.t('Nueva etiqueta','New label')}</button></div>{labels.map(l=><div className="record-row" key={l.id}><span className="color-dot" style={{background:text(l,'color')}}/><strong>{l.name}</strong><EntityActions table="labels" row={l}/></div>)}</div></ProjectRequired></section>}
-type Repo={name:string;description:string|null;private:boolean};type SyncResult={count:number;partial:string[];warnings:string[]};
-export function GitHub({login,setLogin}:{login:string;setLogin:(s:string)=>void}){const c=useProduct();const [token,setToken]=useState('');const [repos,setRepos]=useState<Repo[]>([]);const [query,setQuery]=useState('');const [kind,setKind]=useState('issues');const [result,setResult]=useState<SyncResult|null>(null);const [selected,setSelected]=useState<Row|null>(null);const [repo,setRepo]=useState('');const [refreshKey,setRefreshKey]=useState('');const p=c.project;const items=c.data.github_cache.filter(r=>r.project_id===p?.id&&r.kind===kind&&`${r.title} ${r.state}`.toLowerCase().includes(query.toLowerCase()));return <section className="dashboard"><Title title="GitHub" description={c.t('Conexión explícita, caché local e importación de incidencias.','Explicit connection, local cache and issue import.')}/><div className="module"><h2>{c.t('Cuenta','Account')}</h2>{login?<div className="spread"><strong>@{login}</strong><button onClick={()=>void c.run(async()=>{await api('github_disconnect');setLogin('');setRepos([])})}>{c.t('Desconectar','Disconnect')}</button></div>:<form onSubmit={e=>{e.preventDefault();const value=token;setToken('');void c.run(async()=>{const r=await api<{login:string}>('github_connect',{token:value});setLogin(r.login)},c.t('Cuenta conectada','Account connected'))}}><label>{c.t('Token personal de GitHub (solo sesión)','GitHub personal token (session only)')}<input type="password" value={token} autoComplete="off" onChange={e=>setToken(e.target.value)} required minLength={10}/></label><button className="primary section-space" disabled={c.busy}>{c.t('Conectar','Connect')}</button></form>}<p className="muted">{c.t('Usa un token de alcance limitado y solo lectura para los repositorios elegidos. El token se conserva en memoria, no en la base de datos. Los repositorios públicos pueden consultarse sin autenticación, sujetos al límite de GitHub.','Use a limited-scope read-only token for selected repositories. The token stays in memory, not in the database. Public repositories can be queried without authentication, subject to GitHub rate limits.')}</p></div>{login&&<div className="module section-space"><div className="spread"><h2>{c.t('Mis repositorios','My repositories')}</h2><button disabled={c.busy} onClick={()=>void c.run(async()=>setRepos(await api<Repo[]>('github_repos')))}>{c.t('Consultar','Fetch')}</button></div>{repos.map(r=><div className="record-row" key={r.name}><div><strong>{r.name}</strong> <small className="muted">{r.private?c.t('Privado','Private'):c.t('Público','Public')}</small><p className="muted">{r.description}</p></div><button disabled={!c.workspace} onClick={()=>c.edit({table:'projects',defaults:{name:r.name.split('/')[1],prefix:r.name.split('/')[1].replace(/[^a-z0-9]/gi,'').toUpperCase().slice(0,8).padEnd(2,'X'),description:r.description??'',repository_url:`https://github.com/${r.name}`}})}>{c.t('Crear proyecto','Create project')}</button>{p&&<button onClick={()=>void c.run(()=>api('save_entity',{table:'projects',id:p.id,scope:null,values:{repository_url:`https://github.com/${r.name}`}}))}>{c.t('Vincular','Link')}</button>}</div>)}</div>}<div className="module section-space"><h2>{c.t('Repositorio vinculado','Linked repository')}</h2><ProjectRequired><p className="path">{p?.repository_url||c.t('Sin repositorio','No repository')}</p>{p?.repository_url&&<button onClick={()=>void c.run(()=>api('open_repository',{id:p.id}))}>{c.t('Abrir en navegador','Open in browser')}</button>}<form className="toolbar" onSubmit={e=>{e.preventDefault();if(p)void c.run(()=>api('save_entity',{table:'projects',id:p.id,scope:null,values:{repository_url:repo}})).then(ok=>{if(ok)setRepo('')})}}><input aria-label={c.t('Repositorio','Repository')} value={repo} placeholder="owner/repository" onChange={e=>setRepo(e.target.value)} required/><button>{c.t('Vincular','Link')}</button></form><button className="primary" disabled={!p?.repository_url||c.busy} onClick={()=>{setResult(null);setSelected(null);void c.run(async()=>setResult(await api<SyncResult>('github_sync',{project:p?.id})),c.t('Consulta finalizada','Fetch finished'))}}>{c.busy?c.t('Procesando…','Working…'):c.t('Sincronizar datos','Sync data')}</button>{result&&<div className="sync-result"><p>{result.count} {c.t('registros descargados','records downloaded')}</p>{result.partial.length>0&&<p className="muted">{c.t('Límite de 300 registros alcanzado en','300-record limit reached in')}: {result.partial.join(', ')}</p>}{result.warnings.map(w=><p key={w} className="danger">{w}</p>)}</div>}<p className="muted">{c.t('Lectura manual, hasta 300 registros por tipo. No modifica GitHub. Los cambios locales no se envían y la importación no sobrescribe tareas existentes.','Manual read, up to 300 records per type. Does not change GitHub. Local changes are not pushed, and imports do not overwrite existing tasks.')}</p></ProjectRequired></div><div className="module section-space"><h2>{c.t('Datos del repositorio','Repository data')}</h2><div className="toolbar"><select aria-label={c.t('Tipo de registro','Record type')} value={kind} onChange={e=>{setKind(e.target.value);setSelected(null)}}>{['issues','pulls','commits','branches','releases','milestones','runs'].map(k=><option value={k} key={k}>{c.word(k)}</option>)}</select><input value={query} placeholder={c.t('Buscar…','Search…')} onChange={e=>setQuery(e.target.value)}/></div>{items.slice(0,300).map(r=><div className="record-row" key={r.id}><button className="text-button" onClick={()=>setSelected(r)}>{r.title||r.remote_key}</button><small className="muted">{c.word(text(r,'state'))}</small>{kind==='issues'&&(c.data.tasks.some(t=>t.project_id===p?.id&&t.external_id===`github:${r.remote_key}`)?<button disabled={c.busy||!p} onClick={()=>setRefreshKey(String(r.remote_key))}>{c.t('Actualizar tarea vinculada','Refresh linked task')}</button>:<button disabled={c.busy||!p} onClick={()=>void c.run(()=>api('import_issue',{project:p?.id,key:r.remote_key}),c.t('Incidencia disponible como tarea','Issue available as task'))}>{c.t('Importar tarea','Import task')}</button>)}</div>)}{!items.length&&<Empty message={c.t('No hay datos en caché.','No cached data.')}/>} {refreshKey&&<div className="confirm-inline"><p>{c.t('Se reemplazarán título y descripción por los datos de GitHub. El estado de cierre también se actualizará; las demás asignaciones locales se conservan.','Title and description will be replaced with GitHub data. Completion status is also updated; other local assignments are kept.')}</p><button onClick={()=>setRefreshKey('')}>{c.t('Cancelar','Cancel')}</button><button className="primary" disabled={c.busy} onClick={()=>void c.run(()=>api('refresh_issue',{project:p?.id,key:refreshKey}),c.t('Tarea actualizada','Task refreshed')).then(ok=>{if(ok)setRefreshKey('')})}>{c.t('Confirmar','Confirm')}</button></div>} {selected&&items.some(r=>r.id===selected.id)&&<div className="module section-space"><div className="spread"><h2>{selected.title}</h2><button onClick={()=>setSelected(null)}>{c.t('Cerrar','Close')}</button></div><p className="path">{selected.url}</p><pre className="plain-content">{selected.body||c.t('Sin descripción','No description')}</pre></div>}</div>{login&&<RemoteProjects/>}</section>}
+import { useEffect, useState } from 'react';
+import {
+  ArrowRight,
+  Database,
+  Download,
+  Eye,
+  EyeOff,
+  ExternalLink,
+  FolderOpen,
+  GitBranch,
+  KeyRound,
+  Laptop,
+  Moon,
+  Plus,
+  RefreshCw,
+  ShieldCheck,
+  Sun,
+  Upload,
+  Zap,
+} from 'lucide-react';
+import { api, text, type Row } from './model';
+import { useProduct } from './context';
+import { Empty, EntityActions, ProjectRequired, Title } from './Views';
+import { AvatarChip, ColorSwatches, PriorityBadge, StatusBadge, formatBytes } from './ui';
+import type { DatabaseInfo } from '../../lib/database';
 
-function Exchange(){const c=useProduct();const [path,setPath]=useState('');const [file,setFile]=useState<File|null>(null);return <div className="module section-space"><h2>{c.t('Intercambio de espacios de trabajo','Workspace exchange')}</h2><p className="muted">{c.t('Exporta un espacio completo y compártelo con otro dispositivo. La importación crea una copia independiente con identificadores nuevos; no modifica ni fusiona los espacios actuales. No incluye caché de GitHub ni credenciales. Los proyectos, las tareas y las notas pueden contener información privada.','Export a workspace and share it with another device. Import creates an independent copy with new IDs; it does not modify or merge existing workspaces. GitHub cache and credentials are excluded. Projects, tasks and notes may contain private information.')}</p><div className="toolbar"><button className="primary" disabled={!c.workspace||c.busy} onClick={()=>void c.run(async()=>setPath(await api<string>('export_workspace',{id:c.workspace?.id})),c.t('Espacio exportado','Workspace exported'))}>{c.t('Exportar espacio activo','Export current workspace')}</button><button onClick={()=>void c.run(()=>api('open_data_folder',{kind:'exports'}))}>{c.t('Abrir exportaciones','Open exports')}</button></div>{path&&<p className="path">{path}</p>}<label>{c.t('Importar paquete DevFlow (máximo 10 MB)','Import DevFlow package (maximum 10 MB)')}<input type="file" accept=".json,application/json" onChange={e=>setFile(e.target.files?.[0]??null)}/></label><button className="primary section-space" disabled={!file||file.size>10_000_000||c.busy} onClick={()=>{if(file)void c.run(async()=>{const id=await api<string>('import_workspace',{content:await file.text()});await api('save_setting',{key:'workspace',value:id});await api('save_setting',{key:'project',value:''});setFile(null)},c.t('Espacio importado como copia','Workspace imported as a copy'))}}>{c.t('Importar como copia','Import as a copy')}</button>{file&&file.size>10_000_000&&<p className="danger">{c.t('Archivo demasiado grande.','File is too large.')}</p>}</div>}
+type BackupList = { directory: string; files: { name: string; bytes: number }[] };
+type Repo = { name: string; description: string | null; private: boolean };
+type SyncResult = { count: number; partial: string[]; warnings: string[] };
+type RemoteProject = {
+  title: string;
+  url: string;
+  items: { id: string; title: string; url: string | null; status: string | null }[];
+  partial: boolean;
+};
 
-type RemoteProject={title:string;url:string;items:{id:string;title:string;url:string|null;status:string|null}[];partial:boolean};
-function RemoteProjects(){const c=useProduct();const [owner,setOwner]=useState('');const [number,setNumber]=useState('1');const [organization,setOrganization]=useState(false);const [project,setProject]=useState<RemoteProject|null>(null);return <div className="module section-space"><h2>GitHub Projects v2</h2><p className="muted">{c.t('Consulta tableros por propietario y número de proyecto. Requiere permisos de lectura de Projects. No modifica el tablero remoto.','Read boards by owner and project number. Requires Projects read access. Does not change the remote board.')}</p><form className="toolbar" onSubmit={e=>{e.preventDefault();setProject(null);void c.run(async()=>setProject(await api<RemoteProject>('github_project',{owner,number:Number(number),organization})),c.t('Tablero consultado','Board fetched'))}}><input placeholder={c.t('Propietario','Owner')} value={owner} required onChange={e=>setOwner(e.target.value)}/><input type="number" aria-label={c.t('Número del proyecto','Project number')} min={1} max={2147483647} value={number} required onChange={e=>setNumber(e.target.value)}/><label className="inline-check"><input type="checkbox" checked={organization} onChange={e=>setOrganization(e.target.checked)}/>{c.t('Organización','Organization')}</label><button className="primary" disabled={c.busy}>{c.t('Consultar tablero','Fetch board')}</button></form>{project&&<><h3>{project.title}</h3><p className="path">{project.url}</p>{project.partial&&<p className="muted">{c.t('Se alcanzó el límite de 300 elementos.','300-item limit reached.')}</p>}<div className="kanban">{Array.from(new Set(project.items.map(r=>r.status??c.t('Sin estado','No status')))).map(status=><div className="kanban-lane" key={status}><strong>{status}</strong>{project.items.filter(r=>(r.status??c.t('Sin estado','No status'))===status).map(r=><div key={r.id} className="kanban-card"><strong>{r.title}</strong><small className="muted path">{r.url??''}</small></div>)}</div>)}</div></>}</div>}
+const GITHUB_KINDS = ['issues', 'pulls', 'commits', 'branches', 'releases', 'milestones', 'runs'];
+
+export function Settings() {
+  const c = useProduct();
+  const [storage, setStorage] = useState<DatabaseInfo | null>(null);
+  const [backups, setBackups] = useState<BackupList | null>(null);
+  const [error, setError] = useState('');
+  const [restore, setRestore] = useState('');
+
+  const load = async () => {
+    try {
+      setStorage(await api<DatabaseInfo>('database_info'));
+      setBackups(await api<BackupList>('list_backups'));
+      setError('');
+    } catch (e) {
+      setError(typeof e === 'object' && e !== null && 'message' in e ? String(e.message) : String(e));
+    }
+  };
+
+  useEffect(() => {
+    void load();
+  }, []);
+
+  const settings = c.data.settings;
+  const currentTheme = settings.theme ?? 'system';
+  const themeOptions = [
+    { value: 'system', label: c.t('Sistema', 'System'), icon: Laptop },
+    { value: 'light', label: c.t('Claro', 'Light'), icon: Sun },
+    { value: 'dark', label: c.t('Oscuro', 'Dark'), icon: Moon },
+  ];
+
+  return (
+    <section className="dashboard">
+      <Title
+        title={c.t('Configuración', 'Settings')}
+        description={c.t('Tus preferencias y tus datos permanecen en este equipo.', 'Your preferences and data stay on this device.')}
+      />
+
+      <div className="module">
+        <h2>{c.t('Apariencia y preferencias', 'Appearance and preferences')}</h2>
+        <div className="form-grid" style={{ marginTop: 12 }}>
+          <div className="wide">
+            <span style={{ display: 'block', fontSize: 12.5, fontWeight: 550, color: 'var(--muted-strong)', marginBottom: 6 }}>
+              {c.t('Tema', 'Theme')}
+            </span>
+            <div className="theme-cards">
+              {themeOptions.map(({ value, label, icon: Icon }) => (
+                <button
+                  key={value}
+                  type="button"
+                  className={`theme-card ${currentTheme === value ? 'active' : ''}`}
+                  onClick={() => void c.set('theme', value)}
+                  aria-pressed={currentTheme === value}
+                >
+                  <Icon size={16} aria-hidden="true" />
+                  <span>{label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <label>
+            <span>{c.t('Idioma', 'Language')}</span>
+            <select value={settings.language ?? 'es'} onChange={(e) => void c.set('language', e.target.value)}>
+              <option value="es">Español</option>
+              <option value="en">English</option>
+            </select>
+          </label>
+
+          <div className="wide">
+            <span style={{ display: 'block', fontSize: 12.5, fontWeight: 550, color: 'var(--muted-strong)', marginBottom: 6 }}>
+              {c.t('Color de acento', 'Accent color')}
+            </span>
+            <ColorSwatches
+              value={settings.accent ?? '#635bff'}
+              onChange={(hex) => void c.set('accent', hex)}
+              label={c.t('Color de acento', 'Accent color')}
+            />
+          </div>
+
+          <label className="inline-check wide">
+            <input
+              type="checkbox"
+              checked={settings.restore_view !== 'false'}
+              onChange={(e) => void c.set('restore_view', String(e.target.checked))}
+            />
+            {c.t('Restaurar la última vista al abrir la aplicación', 'Restore last view on launch')}
+          </label>
+        </div>
+      </div>
+
+      <div className="module section-space">
+        <div className="spread">
+          <h2>{c.t('Espacios de trabajo', 'Workspaces')}</h2>
+          <button type="button" className="primary" onClick={() => c.edit({ table: 'workspaces' })}>
+            <Plus size={14} />
+            {c.t('Nuevo espacio', 'New workspace')}
+          </button>
+        </div>
+        {c.data.workspaces.map((w) => (
+          <div className="record-row" key={w.id}>
+            <span className="color-dot" style={{ background: text(w, 'color') }} />
+            <strong>{w.name}</strong>
+            {(w.archived_at || w.id === c.workspace?.id) && (
+              <StatusBadge value={w.archived_at ? 'archived' : 'active'} />
+            )}
+            {!w.archived_at && w.id !== c.workspace?.id && (
+              <button type="button" onClick={() => void c.set('workspace', w.id)}>
+                {c.t('Seleccionar', 'Select')}
+              </button>
+            )}
+            <EntityActions table="workspaces" row={w} archive />
+          </div>
+        ))}
+      </div>
+
+      <div className="module section-space">
+        <div className="spread">
+          <h2>{c.t('Miembros locales', 'Local members')}</h2>
+          <button type="button" disabled={!c.workspace} onClick={() => c.edit({ table: 'members' })}>
+            <Plus size={14} />
+            {c.t('Añadir miembro', 'Add member')}
+          </button>
+        </div>
+        <p className="muted" style={{ margin: '6px 0 10px' }}>
+          {c.t('Responsables para las tareas. No crean cuentas ni acceso remoto.', 'Task assignees. They do not create accounts or remote access.')}
+        </p>
+        {c.data.members
+          .filter((m) => m.workspace_id === c.workspace?.id)
+          .map((m) => (
+            <div className="record-row" key={m.id}>
+              <AvatarChip name={text(m, 'name')} />
+              <span className="pill">{c.word(text(m, 'role'))}</span>
+              <EntityActions table="members" row={m} />
+            </div>
+          ))}
+        {!c.data.members.some((m) => m.workspace_id === c.workspace?.id) && (
+          <p className="muted">{c.t('Sin miembros locales en este espacio.', 'No local members in this workspace.')}</p>
+        )}
+      </div>
+
+      <div className="module section-space">
+        <h2>
+          <Database size={16} />
+          {c.t('Almacenamiento y copias', 'Storage and backups')}
+        </h2>
+        {storage && (
+          <>
+            <p className="path">{storage.path}</p>
+            <div className="tags" style={{ marginBottom: 8 }}>
+              <span className="pill">SQLite</span>
+              <span className="pill">WAL: {storage.journalMode}</span>
+              <span className="pill tabular">Schema v{storage.schemaVersion}</span>
+              <span className="pill tabular">{formatBytes(storage.bytes)}</span>
+            </div>
+            <div className="toolbar">
+              <button type="button" onClick={() => void c.run(() => api('open_data_folder', { kind: 'data' }))}>
+                <FolderOpen size={14} />
+                {c.t('Abrir carpeta de datos', 'Open data folder')}
+              </button>
+              <button type="button" onClick={() => void c.run(() => api('open_data_folder', { kind: 'backups' }))}>
+                <FolderOpen size={14} />
+                {c.t('Abrir respaldos', 'Open backups')}
+              </button>
+            </div>
+          </>
+        )}
+
+        {backups && (
+          <p className="muted path">
+            {c.t('Directorio de copias', 'Backup directory')}: {backups.directory}
+          </p>
+        )}
+
+        <div className="toolbar">
+          <button
+            type="button"
+            className="primary"
+            disabled={c.busy}
+            onClick={() => void c.run(() => api('create_backup'), c.t('Copia creada', 'Backup created')).then(load)}
+          >
+            <ShieldCheck size={14} />
+            {c.t('Crear copia', 'Create backup')}
+          </button>
+          <button type="button" onClick={() => void load()}>
+            <RefreshCw size={14} />
+            {c.t('Actualizar lista', 'Refresh list')}
+          </button>
+        </div>
+
+        {backups?.files.map((f) => (
+          <div className="record-row" key={f.name}>
+            <span className="mono" style={{ fontSize: 12.5 }}>{f.name}</span>
+            <small className="muted tabular">{formatBytes(f.bytes)}</small>
+            <button type="button" onClick={() => setRestore(f.name)}>
+              {c.t('Restaurar', 'Restore')}
+            </button>
+          </div>
+        ))}
+
+        {restore && (
+          <div className="confirm-inline">
+            <p>
+              {c.t(
+                'Se reemplazarán todos los datos locales. Se creará antes una copia preventiva. ¿Continuar?',
+                'All local data will be replaced. A safety backup will be created first. Continue?',
+              )}
+            </p>
+            <button type="button" onClick={() => setRestore('')}>
+              {c.t('Cancelar', 'Cancel')}
+            </button>
+            <button
+              type="button"
+              className="danger-solid"
+              disabled={c.busy}
+              onClick={() =>
+                void c
+                  .run(() => api('restore_backup', { name: restore }), c.t('Copia restaurada', 'Backup restored'))
+                  .then((ok) => {
+                    if (ok) {
+                      setRestore('');
+                      void load();
+                    }
+                  })
+              }
+            >
+              {c.t('Confirmar restauración', 'Confirm restore')}
+            </button>
+          </div>
+        )}
+
+        <p className="muted" style={{ fontSize: 12.5, marginTop: 10 }}>
+          {c.t(
+            'Para transferir datos entre dispositivos, copia manualmente el archivo de respaldo a este directorio en el otro equipo y restáuralo. La restauración reemplaza, no fusiona. Los archivos no están cifrados.',
+            'To transfer data across devices, copy the backup file into this directory on the other device and restore it. Restore replaces data; it does not merge it. Files are not encrypted.',
+          )}
+        </p>
+
+        {error && (
+          <p role="alert" className="error-banner">
+            {error}
+          </p>
+        )}
+      </div>
+
+      <Exchange />
+
+      <div className="module section-space">
+        <h2>{c.t('Acerca de DevFlow', 'About DevFlow')}</h2>
+        <p style={{ fontWeight: 600, margin: '4px 0' }}>DevFlow 1.0.0 · Andrés Báez · MIT</p>
+        <p className="muted" style={{ margin: '2px 0' }}>Rust · Tauri · React · SQLite</p>
+        <p className="muted" style={{ margin: '6px 0 0', fontSize: 12.5 }}>
+          {c.t('Versión candidata sin certificación de compilación.', 'Release candidate without verified native compilation.')}
+        </p>
+      </div>
+    </section>
+  );
+}
+
+export function Automation() {
+  const c = useProduct();
+  const rules = c.data.rules.filter((r) => r.project_id === c.project?.id);
+  const labels = c.data.labels.filter((r) => r.project_id === c.project?.id);
+
+  return (
+    <section className="dashboard">
+      <Title
+        title={c.t('Automatizaciones y etiquetas', 'Automations and labels')}
+        description={c.t('Reglas locales deterministas al cambiar el estado de una tarea.', 'Deterministic local rules triggered by task status changes.')}
+      />
+      <ProjectRequired>
+        <div className="module">
+          <div className="spread" style={{ marginBottom: 10 }}>
+            <h2 style={{ margin: 0 }}>
+              <Zap size={16} />
+              {c.t('Reglas', 'Rules')}
+            </h2>
+            <button type="button" className="primary" onClick={() => c.edit({ table: 'rules' })}>
+              <Plus size={14} />
+              {c.t('Nueva regla', 'New rule')}
+            </button>
+          </div>
+
+          {rules.map((r) => (
+            <div className="record-row" key={r.id}>
+              <div>
+                <strong>{r.name}</strong>
+                <div className="tags" style={{ marginTop: 6 }}>
+                  <StatusBadge value={text(r, 'trigger_status')} />
+                  <ArrowRight size={13} className="muted" aria-hidden="true" />
+                  <PriorityBadge value={text(r, 'action_priority')} />
+                </div>
+              </div>
+              <label className="inline-check">
+                <input
+                  type="checkbox"
+                  checked={r.enabled === 1}
+                  onChange={(e) =>
+                    void c.run(() =>
+                      api('save_entity', {
+                        table: 'rules',
+                        id: r.id,
+                        scope: null,
+                        values: { enabled: e.target.checked ? 1 : 0 },
+                      }),
+                    )
+                  }
+                />
+                {c.t('Activa', 'Enabled')}
+              </label>
+              <EntityActions table="rules" row={r} />
+            </div>
+          ))}
+
+          {!rules.length && (
+            <Empty
+              message={c.t(
+                'Crea una regla que asigne prioridad cuando una tarea entre en un estado.',
+                'Create a rule that sets priority when a task enters a status.',
+              )}
+              action={{ label: c.t('Crear regla', 'Create rule'), onClick: () => c.edit({ table: 'rules' }) }}
+            />
+          )}
+
+          <p className="muted" style={{ fontSize: 12.5, marginTop: 12 }}>
+            {c.t(
+              'Si coinciden varias reglas, se aplica una sola de forma determinista. No se ejecutan scripts ni comandos.',
+              'If several rules match, only one is applied deterministically. No scripts or commands execute.',
+            )}
+          </p>
+        </div>
+
+        <div className="module section-space">
+          <div className="spread" style={{ marginBottom: 10 }}>
+            <h2 style={{ margin: 0 }}>{c.t('Etiquetas', 'Labels')}</h2>
+            <button type="button" onClick={() => c.edit({ table: 'labels' })}>
+              <Plus size={14} />
+              {c.t('Nueva etiqueta', 'New label')}
+            </button>
+          </div>
+          {labels.map((l) => (
+            <div className="record-row" key={l.id}>
+              <span className="pill">
+                <span className="color-dot" style={{ background: text(l, 'color') }} />
+                <strong>{l.name}</strong>
+              </span>
+              <EntityActions table="labels" row={l} />
+            </div>
+          ))}
+          {!labels.length && (
+            <p className="muted">{c.t('Sin etiquetas en este proyecto.', 'No labels in this project.')}</p>
+          )}
+        </div>
+      </ProjectRequired>
+    </section>
+  );
+}
+
+export function GitHub({
+  login,
+  setLogin,
+}: {
+  login: string;
+  setLogin: (s: string) => void;
+}) {
+  const c = useProduct();
+  const [token, setToken] = useState('');
+  const [showToken, setShowToken] = useState(false);
+  const [repos, setRepos] = useState<Repo[]>([]);
+  const [query, setQuery] = useState('');
+  const [kind, setKind] = useState('issues');
+  const [result, setResult] = useState<SyncResult | null>(null);
+  const [selected, setSelected] = useState<Row | null>(null);
+  const [repo, setRepo] = useState('');
+  const [refreshKey, setRefreshKey] = useState('');
+  const [commitQuery, setCommitQuery] = useState('');
+  const [commitPage, setCommitPage] = useState(1);
+  const [commitHasMore, setCommitHasMore] = useState(false);
+  const [selectedCommit, setSelectedCommit] = useState<Record<string, unknown> | null>(null);
+  const [selectedBranch, setSelectedBranch] = useState(text(c.project ?? { id: '' }, 'selected_branch'));
+  const p = c.project;
+
+  const projectCache = c.data.github_cache.filter((r) => r.project_id === p?.id);
+  const repoRecord = c.data.github_repositories.find((r) => r.project_id === p?.id);
+  const branches = projectCache.filter((r) => r.kind === 'branches');
+  const commits = c.data.github_commits
+    .filter(
+      (r) =>
+        r.project_id === p?.id &&
+        (!commitQuery ||
+          `${text(r, 'message')} ${text(r, 'sha')} ${text(r, 'author_name')}`
+            .toLowerCase()
+            .includes(commitQuery.toLowerCase())),
+    )
+    .sort((a, b) => text(b, 'committed_at').localeCompare(text(a, 'committed_at')));
+  const items = projectCache.filter(
+    (r) =>
+      r.kind === kind &&
+      `${r.title} ${r.state}`.toLowerCase().includes(query.toLowerCase()),
+  );
+
+  return (
+    <section className="dashboard">
+      <Title
+        title="GitHub"
+        description={c.t('Conexión de solo lectura, caché SQLite local e importación de incidencias.', 'Read-only connection, local SQLite cache and issue import.')}
+      />
+
+      <div className="module">
+        <div className="spread" style={{ marginBottom: 8 }}>
+          <h2 style={{ margin: 0 }}>
+            <KeyRound size={16} />
+            {c.t('Cuenta y sesión', 'Account and session')}
+          </h2>
+          {login && (
+            <span className="pill status-completed">
+              <span className="pill-dot" style={{ background: 'var(--success)' }} />
+              @{login}
+            </span>
+          )}
+        </div>
+
+        {login ? (
+          <div className="spread" style={{ marginTop: 10 }}>
+            <span className="muted">{c.t('Sesión activa en memoria.', 'Active session in memory.')}</span>
+            <button
+              type="button"
+              onClick={() =>
+                void c.run(async () => {
+                  await api('github_disconnect');
+                  setLogin('');
+                  setRepos([]);
+                })
+              }
+            >
+              {c.t('Desconectar', 'Disconnect')}
+            </button>
+          </div>
+        ) : (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const value = token;
+              setToken('');
+              void c.run(async () => {
+                const r = await api<{ login: string }>('github_connect', { token: value });
+                setLogin(r.login);
+              }, c.t('Cuenta conectada', 'Account connected'));
+            }}
+          >
+            <label>
+              <span>{c.t('Token personal de GitHub (solo sesión en memoria)', 'GitHub personal token (session memory only)')}</span>
+              <div className="toolbar" style={{ margin: 0 }}>
+                <input
+                  type={showToken ? 'text' : 'password'}
+                  value={token}
+                  autoComplete="off"
+                  placeholder="github_pat_..."
+                  onChange={(e) => setToken(e.target.value)}
+                  required
+                  minLength={10}
+                />
+                <button
+                  type="button"
+                  aria-label={showToken ? c.t('Ocultar token', 'Hide token') : c.t('Mostrar token', 'Show token')}
+                  onClick={() => setShowToken((v) => !v)}
+                >
+                  {showToken ? <EyeOff size={15} /> : <Eye size={15} />}
+                </button>
+                <button type="submit" className="primary" disabled={c.busy}>
+                  {c.t('Conectar', 'Connect')}
+                </button>
+              </div>
+            </label>
+          </form>
+        )}
+
+        <p className="muted" style={{ fontSize: 12.5, marginTop: 10 }}>
+          {c.t(
+            'Usa un token de alcance limitado y solo lectura para los repositorios elegidos. El token permanece en memoria y nunca se guarda en SQLite. Los repositorios públicos pueden consultarse sin autenticación.',
+            'Use a limited-scope read-only token for selected repositories. The token stays in memory and is never saved in SQLite. Public repositories can be queried without authentication.',
+          )}
+        </p>
+      </div>
+
+      {login && (
+        <div className="module section-space">
+          <div className="spread">
+            <h2>{c.t('Mis repositorios', 'My repositories')}</h2>
+            <button
+              type="button"
+              disabled={c.busy}
+              onClick={() => void c.run(async () => setRepos(await api<Repo[]>('github_repos')))}
+            >
+              <RefreshCw size={14} />
+              {c.t('Consultar', 'Fetch')}
+            </button>
+          </div>
+          {repos.map((r) => (
+            <div className="record-row" key={r.name}>
+              <div>
+                <strong>{r.name}</strong>{' '}
+                <span className="pill">{r.private ? c.t('Privado', 'Private') : c.t('Público', 'Public')}</span>
+                {r.description && <p className="muted">{r.description}</p>}
+              </div>
+              <button
+                type="button"
+                disabled={!c.workspace}
+                onClick={() =>
+                  c.edit({
+                    table: 'projects',
+                    defaults: {
+                      name: r.name.split('/')[1],
+                      prefix: r.name
+                        .split('/')[1]
+                        .replace(/[^a-z0-9]/gi, '')
+                        .toUpperCase()
+                        .slice(0, 8)
+                        .padEnd(2, 'X'),
+                      description: r.description ?? '',
+                      repository_url: `https://github.com/${r.name}`,
+                    },
+                  })
+                }
+              >
+                {c.t('Crear proyecto', 'Create project')}
+              </button>
+              {p && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    void c.run(() =>
+                      api('save_entity', {
+                        table: 'projects',
+                        id: p.id,
+                        scope: null,
+                        values: { repository_url: `https://github.com/${r.name}` },
+                      }),
+                    )
+                  }
+                >
+                  {c.t('Vincular', 'Link')}
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div className="module section-space">
+        <h2>
+          <GitBranch size={16} />
+          {c.t('Repositorio vinculado', 'Linked repository')}
+        </h2>
+        <ProjectRequired>
+          <div className="spread" style={{ marginTop: 8 }}>
+            <span className="path" style={{ flex: 1 }}>
+              {p?.repository_url || c.t('Sin repositorio vinculado', 'No linked repository')}
+            </span>
+            {p?.repository_url && (
+              <button type="button" onClick={() => void c.run(() => api('open_repository', { id: p.id }))}>
+                {c.t('Abrir en navegador', 'Open in browser')}
+              </button>
+            )}
+          </div>
+
+          <form
+            className="toolbar"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (p) {
+                void c
+                  .run(() =>
+                    api('save_entity', {
+                      table: 'projects',
+                      id: p.id,
+                      scope: null,
+                      values: { repository_url: repo },
+                    }),
+                  )
+                  .then((ok) => {
+                    if (ok) setRepo('');
+                  });
+              }
+            }}
+          >
+            <input
+              aria-label={c.t('Repositorio', 'Repository')}
+              value={repo}
+              placeholder="owner/repository"
+              onChange={(e) => setRepo(e.target.value)}
+              required
+            />
+            <button type="submit">{c.t('Vincular', 'Link')}</button>
+            <button
+              type="button"
+              className="primary"
+              disabled={!p?.repository_url || c.busy}
+              onClick={() => {
+                setResult(null);
+                setSelected(null);
+                void c.run(
+                  async () => setResult(await api<SyncResult>('github_sync', { project: p?.id })),
+                  c.t('Consulta finalizada', 'Fetch finished'),
+                );
+              }}
+            >
+              <RefreshCw size={14} />
+              {c.busy ? c.t('Sincronizando…', 'Syncing…') : c.t('Sincronizar datos', 'Sync data')}
+            </button>
+          </form>
+
+          {result && (
+            <div className="sync-result">
+              <strong className="tabular">
+                {result.count} {c.t('registros descargados', 'records downloaded')}
+              </strong>
+              {result.partial.length > 0 && (
+                <p className="muted" style={{ margin: '4px 0 0' }}>
+                  {c.t('Límite de 300 registros alcanzado en', '300-record limit reached in')}:{' '}
+                  {result.partial.join(', ')}
+                </p>
+              )}
+              {result.warnings.map((w) => (
+                <p key={w} className="danger" style={{ margin: '4px 0 0' }}>
+                  {w}
+                </p>
+              ))}
+            </div>
+          )}
+
+          <p className="muted" style={{ fontSize: 12.5 }}>
+            {c.t(
+              'Lectura manual, hasta 300 registros por tipo. No modifica GitHub. Los cambios locales no se envían y la importación no sobrescribe tareas existentes.',
+              'Manual read, up to 300 records per type. Does not change GitHub. Local changes are not pushed, and imports do not overwrite existing tasks.',
+            )}
+          </p>
+        </ProjectRequired>
+      </div>
+
+      <div className="module section-space">
+        <div className="spread">
+          <h2>{c.t('Historial de commits', 'Commit history')}</h2>
+          <span className="muted">
+            {repoRecord?.last_synced_at
+              ? `${c.t('Última sincronización', 'Last synced')}: ${text(repoRecord, 'last_synced_at')}`
+              : c.t('Aún no sincronizado', 'Not synced yet')}
+          </span>
+        </div>
+        <ProjectRequired>
+          <div className="toolbar">
+            <select
+              aria-label={c.t('Rama consultada', 'Branch')}
+              value={selectedBranch || text(repoRecord ?? { id: '' }, 'selected_branch')}
+              onChange={(event) => {
+                const branch = event.target.value;
+                setSelectedBranch(branch);
+                if (p) {
+                  void c.run(async () => {
+                    await api('github_select_branch', { project: p.id, branch });
+                    const result = await api<{ hasMore?: boolean }>('github_sync_project_repo', {
+                      project: p.id,
+                      branch,
+                      page: 1,
+                    });
+                    setCommitPage(1);
+                    setCommitHasMore(!!result.hasMore);
+                  });
+                }
+              }}
+              disabled={!p?.repository_url || !branches.length}
+            >
+              {branches.map((branch) => (
+                <option key={branch.id} value={text(branch, 'title')}>{text(branch, 'title')}</option>
+              ))}
+              {!branches.length && <option value="">{c.t('Sin ramas en caché', 'No cached branches')}</option>}
+            </select>
+            <input
+              value={commitQuery}
+              onChange={(event) => setCommitQuery(event.target.value)}
+              placeholder={c.t('Buscar mensaje, SHA o autor…', 'Search message, SHA or author…')}
+              aria-label={c.t('Buscar commits', 'Search commits')}
+            />
+            <button
+              type="button"
+              className="primary"
+              disabled={!p?.repository_url || c.busy}
+              onClick={() =>
+                void c.run(async () => {
+                  const result = await api<{ hasMore?: boolean }>('github_sync_project_repo', {
+                    project: p?.id,
+                    branch: selectedBranch || null,
+                    page: 1,
+                    force: true,
+                  });
+                  setCommitPage(1);
+                  setCommitHasMore(!!result.hasMore);
+                }, c.t('Commits actualizados', 'Commits refreshed'))
+              }
+            >
+              <RefreshCw size={14} />
+              {c.t('Sincronizar commits', 'Sync commits')}
+            </button>
+          </div>
+          {commits.slice(0, 100).map((commit) => {
+            const day = text(commit, 'committed_at').slice(0, 10);
+            const linked = c.data.task_commit_links.filter((link) => link.commit_id === commit.id);
+            return (
+              <article className="record-row" key={commit.id}>
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <strong>{text(commit, 'message').split('\n')[0]}</strong>
+                  <small className="muted" style={{ display: 'block' }}>
+                    <code>{text(commit, 'short_sha')}</code> · {text(commit, 'author_name')} · {day} · {text(commit, 'branch')}
+                  </small>
+                  {linked.length > 0 && (
+                    <small className="muted">
+                      {c.t('Vinculado a', 'Linked to')}: {linked.map((link) => c.tasks.find((task) => task.id === link.task_id)?.title).filter(Boolean).join(', ')}
+                    </small>
+                  )}
+                </div>
+                <select
+                  aria-label={c.t('Vincular commit a tarea', 'Link commit to task')}
+                  defaultValue=""
+                  disabled={c.busy || !c.tasks.length}
+                  onChange={(event) => {
+                    const taskId = event.target.value;
+                    if (taskId) {
+                      void c.run(() =>
+                        api('link_task_commit', { taskId, commitId: commit.id }),
+                      );
+                      event.target.value = '';
+                    }
+                  }}
+                >
+                  <option value="">{c.t('Vincular a tarea…', 'Link to task…')}</option>
+                  {c.tasks.filter((task) => !task.archived_at).map((task) => (
+                    <option key={task.id} value={task.id}>{task.title}</option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void c.run(async () =>
+                      setSelectedCommit(await api<Record<string, unknown>>('github_fetch_commit_detail', {
+                        project: p?.id,
+                        commitId: commit.id,
+                      })),
+                    )
+                  }
+                >
+                  {c.t('Detalles', 'Details')}
+                </button>
+                <a
+                  className="icon-button"
+                  href={text(commit, 'url')}
+                  target="_blank"
+                  rel="noreferrer"
+                  aria-label={c.t('Abrir en GitHub', 'Open on GitHub')}
+                >
+                  <ExternalLink size={15} />
+                </a>
+              </article>
+            );
+          })}
+          {!commits.length && (
+            <Empty message={c.t('No hay commits almacenados para este proyecto. Sincroniza el repositorio para consultarlos sin conexión.', 'No commits cached for this project. Sync the repository to make them available offline.')} />
+          )}
+          {commitHasMore && (
+            <button
+              type="button"
+              disabled={c.busy}
+              onClick={() =>
+                void c.run(async () => {
+                  const nextPage = commitPage + 1;
+                  const result = await api<{ hasMore?: boolean }>('github_sync_project_repo', {
+                    project: p?.id,
+                    branch: selectedBranch || null,
+                    page: nextPage,
+                  });
+                  setCommitPage(nextPage);
+                  setCommitHasMore(!!result.hasMore);
+                })
+              }
+            >
+              {c.t('Cargar más', 'Load more')}
+            </button>
+          )}
+          {selectedCommit && (
+            <div className="module section-space">
+              <div className="spread">
+                <h3>{String(selectedCommit.message ?? '')}</h3>
+                <button type="button" onClick={() => setSelectedCommit(null)}>{c.t('Cerrar', 'Close')}</button>
+              </div>
+              <p className="muted">
+                {String(selectedCommit.sha ?? '')} · {String(selectedCommit.author_name ?? '')}
+              </p>
+              <p>{String(selectedCommit.description ?? '')}</p>
+              <p>{c.t('Cambios', 'Changes')}: +{String(selectedCommit.additions ?? 0)} / −{String(selectedCommit.deletions ?? 0)}</p>
+              <a href={String(selectedCommit.url ?? '#')} target="_blank" rel="noreferrer">
+                {c.t('Ver en GitHub', 'View on GitHub')}
+              </a>
+            </div>
+          )}
+        </ProjectRequired>
+      </div>
+
+      <div className="module section-space">
+        <h2>{c.t('Datos del repositorio', 'Repository data')}</h2>
+
+        <div className="toolbar">
+          <div className="segmented" role="tablist" aria-label={c.t('Tipo de registro', 'Record type')} style={{ flexWrap: 'wrap' }}>
+            {GITHUB_KINDS.map((k) => {
+              const count = projectCache.filter((r) => r.kind === k).length;
+              return (
+                <button
+                  key={k}
+                  type="button"
+                  role="tab"
+                  aria-selected={kind === k}
+                  className={kind === k ? 'active' : ''}
+                  onClick={() => {
+                    setKind(k);
+                    setSelected(null);
+                  }}
+                >
+                  <span>{c.word(k)}</span>
+                  {count > 0 && <span className="tabular" style={{ opacity: 0.7 }}>({count})</span>}
+                </button>
+              );
+            })}
+          </div>
+          <input
+            value={query}
+            placeholder={c.t('Filtrar en caché…', 'Filter cached…')}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        </div>
+
+        {items.slice(0, 300).map((r) => {
+          const linked = c.data.tasks.some(
+            (t) => t.project_id === p?.id && t.external_id === `github:${r.remote_key}`,
+          );
+          return (
+            <div className="record-row" key={r.id}>
+              <button type="button" className="text-button" onClick={() => setSelected(r)}>
+                <strong>{r.title || r.remote_key}</strong>
+              </button>
+              <StatusBadge value={text(r, 'state') === 'closed' ? 'completed' : text(r, 'state')} />
+              {kind === 'issues' &&
+                (linked ? (
+                  <button type="button" disabled={c.busy || !p} onClick={() => setRefreshKey(String(r.remote_key))}>
+                    {c.t('Actualizar tarea', 'Refresh task')}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={c.busy || !p}
+                    onClick={() =>
+                      void c.run(
+                        () => api('import_issue', { project: p?.id, key: r.remote_key }),
+                        c.t('Incidencia importada como tarea', 'Issue imported as task'),
+                      )
+                    }
+                  >
+                    {c.t('Importar tarea', 'Import task')}
+                  </button>
+                ))}
+            </div>
+          );
+        })}
+
+        {!items.length && <Empty message={c.t('No hay datos en caché para esta categoría.', 'No cached data for this category.')} />}
+
+        {refreshKey && (
+          <div className="confirm-inline">
+            <p>
+              {c.t(
+                'Se reemplazarán título y descripción por los datos de GitHub. El estado de cierre también se actualizará; las demás asignaciones locales se conservan.',
+                'Title and description will be replaced with GitHub data. Completion status is also updated; other local assignments are kept.',
+              )}
+            </p>
+            <button type="button" onClick={() => setRefreshKey('')}>
+              {c.t('Cancelar', 'Cancel')}
+            </button>
+            <button
+              type="button"
+              className="primary"
+              disabled={c.busy}
+              onClick={() =>
+                void c
+                  .run(() => api('refresh_issue', { project: p?.id, key: refreshKey }), c.t('Tarea actualizada', 'Task refreshed'))
+                  .then((ok) => {
+                    if (ok) setRefreshKey('');
+                  })
+              }
+            >
+              {c.t('Confirmar', 'Confirm')}
+            </button>
+          </div>
+        )}
+
+        {selected && items.some((r) => r.id === selected.id) && (
+          <div className="module section-space" style={{ background: 'var(--panel-subtle)' }}>
+            <div className="spread">
+              <h2 style={{ margin: 0 }}>{selected.title}</h2>
+              <button type="button" onClick={() => setSelected(null)}>
+                {c.t('Cerrar', 'Close')}
+              </button>
+            </div>
+            <p className="path" style={{ marginTop: 10 }}>
+              {selected.url}
+            </p>
+            <pre className="plain-content">{selected.body || c.t('Sin descripción', 'No description')}</pre>
+          </div>
+        )}
+      </div>
+
+      {login && <RemoteProjects />}
+    </section>
+  );
+}
+
+function Exchange() {
+  const c = useProduct();
+  const [path, setPath] = useState('');
+  const [file, setFile] = useState<File | null>(null);
+
+  return (
+    <div className="module section-space">
+      <h2>{c.t('Intercambio de espacios de trabajo', 'Workspace exchange')}</h2>
+      <p className="muted">
+        {c.t(
+          'Exporta un espacio completo y compártelo con otro dispositivo. La importación crea una copia independiente con identificadores nuevos; no modifica ni fusiona los espacios actuales. No incluye caché de GitHub ni credenciales. Los proyectos, las tareas y las notas pueden contener información privada.',
+          'Export a workspace and share it with another device. Import creates an independent copy with new IDs; it does not modify or merge existing workspaces. GitHub cache and credentials are excluded. Projects, tasks and notes may contain private information.',
+        )}
+      </p>
+
+      <div className="toolbar">
+        <button
+          type="button"
+          className="primary"
+          disabled={!c.workspace || c.busy}
+          onClick={() =>
+            void c.run(
+              async () => setPath(await api<string>('export_workspace', { id: c.workspace?.id })),
+              c.t('Espacio exportado', 'Workspace exported'),
+            )
+          }
+        >
+          <Download size={14} />
+          {c.t('Exportar espacio activo', 'Export current workspace')}
+        </button>
+        <button type="button" onClick={() => void c.run(() => api('open_data_folder', { kind: 'exports' }))}>
+          <FolderOpen size={14} />
+          {c.t('Abrir exportaciones', 'Open exports')}
+        </button>
+      </div>
+
+      {path && <p className="path">{path}</p>}
+
+      <label style={{ marginTop: 10 }}>
+        <span>{c.t('Importar paquete DevFlow (máximo 10 MB)', 'Import DevFlow package (maximum 10 MB)')}</span>
+        <input
+          type="file"
+          accept=".json,application/json"
+          onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+        />
+      </label>
+
+      {file && (
+        <div className="tags" style={{ marginTop: 8 }}>
+          <span className="pill">{file.name}</span>
+          <span className="pill tabular">{formatBytes(file.size)}</span>
+        </div>
+      )}
+
+      <button
+        type="button"
+        className="primary section-space"
+        disabled={!file || file.size > 10_000_000 || c.busy}
+        onClick={() => {
+          if (file) {
+            void c.run(async () => {
+              const id = await api<string>('import_workspace', { content: await file.text() });
+              await api('save_setting', { key: 'workspace', value: id });
+              await api('save_setting', { key: 'project', value: '' });
+              setFile(null);
+            }, c.t('Espacio importado como copia', 'Workspace imported as a copy'));
+          }
+        }}
+      >
+        <Upload size={14} />
+        {c.t('Importar como copia', 'Import as a copy')}
+      </button>
+
+      {file && file.size > 10_000_000 && (
+        <p className="danger">{c.t('Archivo demasiado grande.', 'File is too large.')}</p>
+      )}
+    </div>
+  );
+}
+
+function RemoteProjects() {
+  const c = useProduct();
+  const [owner, setOwner] = useState('');
+  const [number, setNumber] = useState('1');
+  const [organization, setOrganization] = useState(false);
+  const [project, setProject] = useState<RemoteProject | null>(null);
+
+  return (
+    <div className="module section-space">
+      <h2>GitHub Projects v2</h2>
+      <p className="muted">
+        {c.t(
+          'Consulta tableros por propietario y número de proyecto. Requiere permisos de lectura de Projects. No modifica el tablero remoto.',
+          'Read boards by owner and project number. Requires Projects read access. Does not change the remote board.',
+        )}
+      </p>
+      <form
+        className="toolbar"
+        onSubmit={(e) => {
+          e.preventDefault();
+          setProject(null);
+          void c.run(
+            async () =>
+              setProject(
+                await api<RemoteProject>('github_project', {
+                  owner,
+                  number: Number(number),
+                  organization,
+                }),
+              ),
+            c.t('Tablero consultado', 'Board fetched'),
+          );
+        }}
+      >
+        <input
+          placeholder={c.t('Propietario', 'Owner')}
+          value={owner}
+          required
+          onChange={(e) => setOwner(e.target.value)}
+        />
+        <input
+          type="number"
+          aria-label={c.t('Número del proyecto', 'Project number')}
+          min={1}
+          max={2147483647}
+          value={number}
+          required
+          onChange={(e) => setNumber(e.target.value)}
+        />
+        <label className="inline-check">
+          <input
+            type="checkbox"
+            checked={organization}
+            onChange={(e) => setOrganization(e.target.checked)}
+          />
+          {c.t('Organización', 'Organization')}
+        </label>
+        <button type="submit" className="primary" disabled={c.busy}>
+          {c.t('Consultar tablero', 'Fetch board')}
+        </button>
+      </form>
+
+      {project && (
+        <>
+          <h3>{project.title}</h3>
+          <p className="path">{project.url}</p>
+          {project.partial && (
+            <p className="muted">{c.t('Se alcanzó el límite de 300 elementos.', '300-item limit reached.')}</p>
+          )}
+          <div className="kanban">
+            {Array.from(
+              new Set(project.items.map((r) => r.status ?? c.t('Sin estado', 'No status'))),
+            ).map((status) => {
+              const laneItems = project.items.filter(
+                (r) => (r.status ?? c.t('Sin estado', 'No status')) === status,
+              );
+              return (
+                <div className="kanban-lane" key={status}>
+                  <div className="kanban-lane-header">
+                    <span className="kanban-lane-title">{status}</span>
+                    <span className="kanban-count">{laneItems.length}</span>
+                  </div>
+                  {laneItems.map((r) => (
+                    <div key={r.id} className="kanban-card">
+                      <strong>{r.title}</strong>
+                      {r.url && <small className="muted path">{r.url}</small>}
+                    </div>
+                  ))}
+                </div>
+              );
+            })}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}

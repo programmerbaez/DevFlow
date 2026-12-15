@@ -9,6 +9,9 @@
 - GitHub REST y GraphQL de lectura; caché, importación y actualización explícita de issues.
 - Reglas locales por estado, copia/restauración y exportación/importación de espacios aislados.
 - Interfaz principal en español e inglés, temas y acento configurables.
+- Mejora integral de UI/UX: sistema visual claro/oscuro, tokens de estado y prioridad, barra lateral agrupada con badge de bandeja, modal de atajos de teclado, toast no intrusivo, editor Markdown en vista dividida, selector de colores, tablero Kanban con indicadores de arrastre y búsqueda global ampliada.
+- Tableros dinámicos por proyecto con migración SQLite 003 respaldada, columnas personalizadas, movimientos persistentes y progreso por categoría semántica.
+- Caché/sincronización manual de commits de GitHub, relaciones commit-tarea muchos-a-muchos, sugerencias locales y detalle de desarrollo vinculado.
 - Pruebas SQL adicionales, pruebas de integración Rust y Vitest; documentación y scripts.
 - Sin compilación nativa certificada, lockfiles resueltos ni instaladores.
 

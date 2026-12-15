@@ -1,31 +1,1226 @@
 //! GitHub REST API, read-only, session credentials, no remote writes.
-use crate::{database::Database,domain,errors::{AppError,AppResult}};
+use crate::{
+    database::Database,
+    domain,
+    errors::{AppError, AppResult},
+};
 use reqwest::blocking::Client;
-use rusqlite::params;
-use serde_json::{json,Value};
-use std::{io::Read,sync::Mutex,time::Duration};
-#[derive(Default)]pub struct Session(Mutex<Option<String>>);
-impl Session {fn token(&self)->AppResult<Option<String>>{Ok(self.0.lock().map_err(|_|err("Sesión no disponible."))?.clone())}fn set(&self,token:Option<String>)->AppResult<()>{*self.0.lock().map_err(|_|err("Sesión no disponible."))?=token;Ok(())}}
-fn err(message:&str)->AppError{AppError::new("github",message)}
-pub fn parse_repo(input:&str)->AppResult<(String,String)>{let s=input.trim();let s=s.strip_prefix("https://github.com/").or_else(||s.strip_prefix("git@github.com:")).or_else(||s.strip_prefix("ssh://git@github.com/")).unwrap_or(s);let s=s.trim_end_matches('/').strip_suffix(".git").unwrap_or(s.trim_end_matches('/'));let mut p=s.split('/');let a=p.next().unwrap_or("");let b=p.next().unwrap_or("");let valid=|x:&str|!x.is_empty()&&x.len()<=100&&x!="."&&x!=".."&&x.bytes().all(|c|c.is_ascii_alphanumeric()||b"-_.".contains(&c));if p.next().is_some()||!valid(a)||!valid(b){return Err(err("Usa una URL de github.com o propietario/repositorio."))}Ok((a.to_owned(),b.to_owned()))}
-fn client()->AppResult<Client>{Client::builder().timeout(Duration::from_secs(25)).connect_timeout(Duration::from_secs(10)).redirect(reqwest::redirect::Policy::none()).user_agent("DevFlow/1.0").build().map_err(|_|err("No se pudo preparar la conexión."))}
-fn get(client:&Client,path:&str,token:Option<&str>)->AppResult<Value>{let mut r=client.get(format!("https://api.github.com{path}")).header("Accept","application/vnd.github+json").header("X-GitHub-Api-Version","2022-11-28");if let Some(t)=token{r=r.bearer_auth(t)}let resp=r.send().map_err(|_|err("No fue posible contactar a GitHub."))?;let status=resp.status().as_u16();if status!=200{return Err(err(match status{401=>"Credenciales inválidas o vencidas.",403|429=>"Permiso insuficiente o límite de API alcanzado.",404=>"Recurso no encontrado o sin acceso.",_=>"GitHub devolvió un error."}))}let mut bytes=Vec::new();resp.take(20_000_001).read_to_end(&mut bytes).map_err(|_|err("Respuesta incompleta."))?;if bytes.len()>20_000_000{return Err(err("Respuesta demasiado grande."))}serde_json::from_slice(&bytes).map_err(|_|err("Respuesta JSON inválida."))}
-async fn background<T:Send+'static>(f:impl FnOnce()->AppResult<T>+Send+'static)->AppResult<T>{tauri::async_runtime::spawn_blocking(f).await.map_err(|_|err("La operación se interrumpió."))?}
-#[tauri::command]pub async fn github_connect(session:tauri::State<'_,Session>,token:String)->AppResult<Value>{let token=token.trim().to_owned();if token.len()<10||token.len()>1024||!token.bytes().all(|b|b.is_ascii_graphic()){return Err(err("Token inválido."))}let t=token.clone();let user=background(move||get(&client()?,"/user",Some(&t))).await?;session.set(Some(token))?;Ok(json!({"login":user["login"]}))}
-#[tauri::command]pub fn github_disconnect(session:tauri::State<'_,Session>)->AppResult<()>{session.set(None)}
-#[tauri::command]pub async fn github_repos(session:tauri::State<'_,Session>)->AppResult<Value>{let token=session.token()?.ok_or_else(||err("Conecta tu cuenta primero."))?;background(move||{let c=client()?;let mut all=Vec::new();for page in 1..=5{let v=get(&c,&format!("/user/repos?per_page=100&page={page}&sort=updated"),Some(&token))?;let list=v.as_array().ok_or_else(||err("Respuesta inesperada."))?;for r in list{all.push(json!({"name":r["full_name"],"description":r["description"],"private":r["private"]}));}if list.len()<100{break}}Ok(json!(all))}).await}
-struct Item{kind:String,key:String,title:String,state:String,url:String,body:String,updated:String}
-fn string(v:&Value,k:&str)->String{v[k].as_str().unwrap_or("").to_owned()}
-fn normalize(kind:&str,v:&Value,repo:&str)->Option<Item>{if kind=="issues"&&v.get("pull_request").is_some(){return None}let key=match kind{"commits"=>string(v,"sha"),"branches"=>string(v,"name"),"issues"|"pulls"|"milestones"=>v["number"].as_u64()?.to_string(),_=>v["id"].as_u64()?.to_string()};if key.is_empty(){return None}let title=match kind{"commits"=>v["commit"]["message"].as_str().unwrap_or("Commit").to_owned(),"branches"=>string(v,"name"),"releases"=>{let name=string(v,"name");if name.is_empty(){string(v,"tag_name")}else{name}},"runs"=>string(v,"name"),_=>string(v,"title")};let state=if kind=="runs"{let c=string(v,"conclusion");if c.is_empty(){string(v,"status")}else{c}}else{string(v,"state")};let url=string(v,"html_url");Some(Item{kind:kind.to_owned(),key:format!("{repo}:{key}"),title:title.chars().take(240).collect(),state,url:if url.starts_with("https://github.com/"){url}else{String::new()},body:string(v,"body").chars().take(50_000).collect(),updated:string(v,"updated_at")})}
-#[tauri::command]pub async fn github_sync(db:tauri::State<'_,Database>,session:tauri::State<'_,Session>,project:String)->AppResult<Value>{let repo:String=db.with_connection(|c|Ok(c.query_row("SELECT repository_url FROM projects WHERE id=?1",[&project],|r|r.get(0))?))?;let (owner,name)=parse_repo(&repo)?;let token=session.token()?;let repo_key=format!("{}/{}",owner.to_ascii_lowercase(),name.to_ascii_lowercase());let (items,partial,warnings)=background(move||{let c=client()?;let mut items=Vec::new();let mut partial=Vec::new();let mut warnings=Vec::new();let root=format!("/repos/{owner}/{name}");get(&c,&root,token.as_deref())?;for(kind,path)in [("issues","issues?state=all"),("pulls","pulls?state=all"),("commits","commits?"),("branches","branches?"),("releases","releases?"),("milestones","milestones?state=all"),("runs","actions/runs?")]{let mut group=Vec::new();let mut failed=false;for page in 1..=3{let sep=if path.ends_with('?'){""}else{"&"};let v=match get(&c,&format!("{root}/{path}{sep}per_page=100&page={page}"),token.as_deref()){Ok(v)=>v,Err(e)=>{warnings.push(format!("{kind}: {}",e.message));failed=true;break}};let arr=if kind=="runs"{v["workflow_runs"].as_array()}else{v.as_array()};let Some(arr)=arr else{warnings.push(format!("{kind}: formato inesperado"));failed=true;break};for row in arr{if let Some(item)=normalize(kind,row,&repo_key){group.push(item);}}if arr.len()<100{break}if page==3{partial.push(kind.to_owned());}}if !failed{items.push((kind.to_owned(),group));}}Ok((items,partial,warnings))}).await?;
- let count=db.with_connection(|c|{let tx=c.transaction()?;let current:String=tx.query_row("SELECT repository_url FROM projects WHERE id=?1",[&project],|r|r.get(0))?;if current!=repo{return Err(err("El repositorio cambió durante la sincronización."))}let mut count=0;for(kind,group)in items{tx.execute("DELETE FROM github_cache WHERE project_id=?1 AND kind=?2",params![project,kind])?;for i in group{tx.execute("INSERT INTO github_cache(id,project_id,kind,remote_key,title,state,url,body,updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9) ON CONFLICT(project_id,kind,remote_key) DO UPDATE SET title=excluded.title,state=excluded.state,url=excluded.url,body=excluded.body,updated_at=excluded.updated_at",params![domain::new_id(),project,i.kind,i.key,i.title,i.state,i.url,i.body,i.updated])?;count+=1;}}tx.commit()?;Ok(count)})?;Ok(json!({"count":count,"partial":partial,"warnings":warnings}))}
-#[cfg(test)]mod tests{use super::*;#[test]fn only_github(){assert_eq!(parse_repo("git@github.com:owner/repo.git").unwrap(),("owner".into(),"repo".into()));for bad in ["https://evil.com/o/r","https://github.com/o/../r","o/r?x=1","o/r%2Ffoo"]{assert!(parse_repo(bad).is_err());}}}
+use rusqlite::{params, OptionalExtension};
+use serde_json::{json, Value};
+use std::{io::Read, sync::Mutex, time::Duration};
+
+#[derive(Default)]
+pub struct Session(Mutex<Option<String>>);
+
+impl Session {
+    fn token(&self) -> AppResult<Option<String>> {
+        Ok(self
+            .0
+            .lock()
+            .map_err(|_| err("Sesión no disponible."))?
+            .clone())
+    }
+    fn set(&self, token: Option<String>) -> AppResult<()> {
+        *self.0.lock().map_err(|_| err("Sesión no disponible."))? = token;
+        Ok(())
+    }
+}
+
+fn err(message: &str) -> AppError {
+    AppError::new("github", message)
+}
+
+fn valid_segment(x: &str) -> bool {
+    !x.is_empty()
+        && x.len() <= 100
+        && x != "."
+        && x != ".."
+        && x.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+}
+
+pub fn parse_repo(input: &str) -> AppResult<(String, String)> {
+    let s = input.trim();
+    let s = s
+        .strip_prefix("https://github.com/")
+        .or_else(|| s.strip_prefix("git@github.com:"))
+        .or_else(|| s.strip_prefix("ssh://git@github.com/"))
+        .unwrap_or(s);
+    let s = s
+        .trim_end_matches('/')
+        .strip_suffix(".git")
+        .unwrap_or(s.trim_end_matches('/'));
+    let mut p = s.split('/');
+    let a = p.next().unwrap_or("");
+    let b = p.next().unwrap_or("");
+    if p.next().is_some() || !valid_segment(a) || !valid_segment(b) {
+        return Err(err("Usa una URL de github.com o propietario/repositorio."));
+    }
+    Ok((a.to_owned(), b.to_owned()))
+}
+
+pub fn parse_commit_url(input: &str) -> AppResult<(String, String, String)> {
+    let s = input.trim();
+    let rest = s
+        .strip_prefix("https://github.com/")
+        .ok_or_else(|| err("Usa una URL válida de commit en https://github.com/.../commit/..."))?;
+    let rest = rest.split(['?', '#']).next().unwrap_or(rest).trim_end_matches('/');
+    let mut parts = rest.split('/');
+    let owner = parts.next().unwrap_or("");
+    let repo = parts.next().unwrap_or("");
+    let kind = parts.next().unwrap_or("");
+    let sha = parts.next().unwrap_or("");
+    if parts.next().is_some()
+        || !valid_segment(owner)
+        || !valid_segment(repo)
+        || kind != "commit"
+        || !(7..=40).contains(&sha.len())
+        || !sha.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err(err("URL de commit de GitHub no válida."));
+    }
+    Ok((owner.to_owned(), repo.to_owned(), sha.to_ascii_lowercase()))
+}
+
+fn client() -> AppResult<Client> {
+    Client::builder()
+        .timeout(Duration::from_secs(25))
+        .connect_timeout(Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent("DevFlow/1.0")
+        .build()
+        .map_err(|_| err("No se pudo preparar la conexión."))
+}
+
+struct FetchResponse {
+    etag: Option<String>,
+    rate_remaining: Option<i64>,
+    body: Option<Value>,
+}
+
+fn get_conditional(
+    client: &Client,
+    path: &str,
+    token: Option<&str>,
+    etag: Option<&str>,
+) -> AppResult<FetchResponse> {
+    let mut req = client
+        .get(format!("https://api.github.com{path}"))
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28");
+    if let Some(t) = token {
+        req = req.bearer_auth(t);
+    }
+    if let Some(tag) = etag.filter(|s| !s.is_empty()) {
+        req = req.header("If-None-Match", tag);
+    }
+    let resp = req
+        .send()
+        .map_err(|_| err("No fue posible contactar a GitHub."))?;
+    let status = resp.status().as_u16();
+    let next_etag = resp
+        .headers()
+        .get("etag")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_owned());
+    let rate_remaining = resp
+        .headers()
+        .get("x-ratelimit-remaining")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<i64>().ok());
+
+    if status == 304 {
+        return Ok(FetchResponse {
+            etag: next_etag.or_else(|| etag.map(|s| s.to_owned())),
+            rate_remaining,
+            body: None,
+        });
+    }
+    if status != 200 {
+        return Err(err(match status {
+            401 => "Credenciales inválidas o vencidas.",
+            403 | 429 => "Permiso insuficiente o límite de API alcanzado.",
+            404 => "Recurso no encontrado o sin acceso.",
+            _ => "GitHub devolvió un error.",
+        }));
+    }
+    let mut bytes = Vec::new();
+    resp.take(20_000_001)
+        .read_to_end(&mut bytes)
+        .map_err(|_| err("Respuesta incompleta."))?;
+    if bytes.len() > 20_000_000 {
+        return Err(err("Respuesta demasiado grande."));
+    }
+    let body: Value =
+        serde_json::from_slice(&bytes).map_err(|_| err("Respuesta JSON inválida."))?;
+    Ok(FetchResponse {
+        etag: next_etag,
+        rate_remaining,
+        body: Some(body),
+    })
+}
+
+fn get(client: &Client, path: &str, token: Option<&str>) -> AppResult<Value> {
+    get_conditional(client, path, token, None)?
+        .body
+        .ok_or_else(|| err("Respuesta vacía inesperada."))
+}
+
+async fn background<T: Send + 'static>(f: impl FnOnce() -> AppResult<T> + Send + 'static) -> AppResult<T> {
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|_| err("La operación se interrumpió."))?
+}
+
+fn string(v: &Value, k: &str) -> String {
+    v[k].as_str().unwrap_or("").to_owned()
+}
+
+pub struct CommitRecord {
+    pub repo_full_name: String,
+    pub sha: String,
+    pub branch: String,
+    pub message: String,
+    pub description: String,
+    pub author_name: String,
+    pub author_email: String,
+    pub author_login: String,
+    pub author_avatar: String,
+    pub committed_at: String,
+    pub url: String,
+    pub files_json: Option<String>,
+    pub additions: Option<i64>,
+    pub deletions: Option<i64>,
+}
+
+pub fn upsert_commit_row(
+    conn: &rusqlite::Connection,
+    project_id: &str,
+    rec: &CommitRecord,
+) -> AppResult<String> {
+    domain::id(project_id)?;
+    let repo_norm = rec.repo_full_name.to_ascii_lowercase();
+    let sha_norm = rec.sha.to_ascii_lowercase();
+    let short_sha: String = sha_norm.chars().take(7).collect();
+    let id = domain::new_id();
+    conn.execute(
+        "INSERT INTO github_commits(id,project_id,repo_full_name,sha,short_sha,branch,message,description,author_name,author_email,author_login,author_avatar,committed_at,url,files_json,additions,deletions)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)
+         ON CONFLICT(project_id,repo_full_name,sha) DO UPDATE SET
+           branch=CASE WHEN excluded.branch!='' THEN excluded.branch ELSE github_commits.branch END,
+           message=excluded.message,
+           description=CASE WHEN excluded.description!='' THEN excluded.description ELSE github_commits.description END,
+           author_name=excluded.author_name,
+           author_email=excluded.author_email,
+           author_login=CASE WHEN excluded.author_login!='' THEN excluded.author_login ELSE github_commits.author_login END,
+           author_avatar=CASE WHEN excluded.author_avatar!='' THEN excluded.author_avatar ELSE github_commits.author_avatar END,
+           committed_at=excluded.committed_at,
+           url=excluded.url,
+           files_json=coalesce(excluded.files_json, github_commits.files_json),
+           additions=coalesce(excluded.additions, github_commits.additions),
+           deletions=coalesce(excluded.deletions, github_commits.deletions)",
+        params![
+            id,
+            project_id,
+            repo_norm,
+            sha_norm,
+            short_sha,
+            rec.branch,
+            rec.message,
+            rec.description,
+            rec.author_name,
+            rec.author_email,
+            rec.author_login,
+            rec.author_avatar,
+            rec.committed_at,
+            rec.url,
+            rec.files_json,
+            rec.additions,
+            rec.deletions
+        ],
+    )?;
+    let persisted_id: String = conn.query_row(
+        "SELECT id FROM github_commits WHERE project_id=?1 AND repo_full_name=?2 AND sha=?3",
+        params![project_id, repo_norm, sha_norm],
+        |r| r.get(0),
+    )?;
+    Ok(persisted_id)
+}
+
+fn parse_commit_value(v: &Value, repo_full_name: &str, branch: &str, include_files: bool) -> Option<CommitRecord> {
+    let sha = v["sha"].as_str()?.trim().to_ascii_lowercase();
+    if sha.len() < 7 {
+        return None;
+    }
+    let full_msg = v["commit"]["message"].as_str().unwrap_or("Commit").to_owned();
+    let mut lines = full_msg.lines();
+    let subject = lines.next().unwrap_or("Commit").chars().take(240).collect::<String>();
+    let rest = lines.collect::<Vec<_>>().join("\n").trim().chars().take(50_000).collect::<String>();
+    let author_name = v["commit"]["author"]["name"]
+        .as_str()
+        .unwrap_or("")
+        .chars()
+        .take(120)
+        .collect::<String>();
+    let author_email = v["commit"]["author"]["email"]
+        .as_str()
+        .unwrap_or("")
+        .chars()
+        .take(200)
+        .collect::<String>();
+    let committed_at = v["commit"]["author"]["date"]
+        .as_str()
+        .or_else(|| v["commit"]["committer"]["date"].as_str())
+        .unwrap_or("")
+        .to_owned();
+    let author_login = v["author"]["login"].as_str().unwrap_or("").to_owned();
+    let author_avatar = v["author"]["avatar_url"]
+        .as_str()
+        .filter(|u| u.starts_with("https://"))
+        .unwrap_or("")
+        .to_owned();
+    let html_url = v["html_url"].as_str().unwrap_or("").to_owned();
+    let url = if html_url.starts_with("https://github.com/") {
+        html_url
+    } else {
+        format!("https://github.com/{repo_full_name}/commit/{sha}")
+    };
+
+    let (files_json, additions, deletions) = if include_files {
+        let files = v["files"].as_array().map(|arr| {
+            arr.iter()
+                .take(250)
+                .map(|f| {
+                    json!({
+                        "filename": f["filename"].as_str().unwrap_or(""),
+                        "status": f["status"].as_str().unwrap_or("modified"),
+                        "additions": f["additions"].as_i64().unwrap_or(0),
+                        "deletions": f["deletions"].as_i64().unwrap_or(0),
+                    })
+                })
+                .collect::<Vec<_>>()
+        });
+        (
+            files.map(|f| json!(f).to_string()),
+            v["stats"]["additions"].as_i64(),
+            v["stats"]["deletions"].as_i64(),
+        )
+    } else {
+        (None, None, None)
+    };
+
+    Some(CommitRecord {
+        repo_full_name: repo_full_name.to_ascii_lowercase(),
+        sha,
+        branch: branch.to_owned(),
+        message: subject,
+        description: rest,
+        author_name,
+        author_email,
+        author_login,
+        author_avatar,
+        committed_at,
+        url,
+        files_json,
+        additions,
+        deletions,
+    })
+}
+
+fn upsert_sync_state(
+    conn: &rusqlite::Connection,
+    project_id: &str,
+    resource_key: &str,
+    etag: Option<&str>,
+    status: &str,
+    error_msg: Option<&str>,
+) -> AppResult<()> {
+    conn.execute(
+        "INSERT INTO github_sync_state(id,project_id,resource_key,etag,last_synced_at,last_status,last_error)
+         VALUES (?1,?2,?3,?4,strftime('%Y-%m-%dT%H:%M:%fZ','now'),?5,?6)
+         ON CONFLICT(project_id,resource_key) DO UPDATE SET
+           etag=coalesce(excluded.etag, github_sync_state.etag),
+           last_synced_at=excluded.last_synced_at,
+           last_status=excluded.last_status,
+           last_error=excluded.last_error",
+        params![
+            domain::new_id(),
+            project_id,
+            resource_key,
+            etag,
+            status,
+            error_msg
+        ],
+    )?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn github_connect(session: tauri::State<'_, Session>, token: String) -> AppResult<Value> {
+    let token = token.trim().to_owned();
+    if token.len() < 10 || token.len() > 1024 || !token.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err(err("Token inválido."));
+    }
+    let t = token.clone();
+    let user = background(move || get(&client()?, "/user", Some(&t))).await?;
+    session.set(Some(token))?;
+    Ok(json!({"login": user["login"]}))
+}
+
+#[tauri::command]
+pub fn github_disconnect(session: tauri::State<'_, Session>) -> AppResult<()> {
+    session.set(None)
+}
+
+#[tauri::command]
+pub async fn github_repos(session: tauri::State<'_, Session>) -> AppResult<Value> {
+    let token = session
+        .token()?
+        .ok_or_else(|| err("Conecta tu cuenta primero."))?;
+    background(move || {
+        let c = client()?;
+        let mut all = Vec::new();
+        for page in 1..=5 {
+            let v = get(
+                &c,
+                &format!("/user/repos?per_page=100&page={page}&sort=updated"),
+                Some(&token),
+            )?;
+            let list = v
+                .as_array()
+                .ok_or_else(|| err("Respuesta inesperada."))?;
+            for r in list {
+                all.push(json!({
+                    "name": r["full_name"],
+                    "description": r["description"],
+                    "private": r["private"],
+                    "default_branch": r["default_branch"]
+                }));
+            }
+            if list.len() < 100 {
+                break;
+            }
+        }
+        Ok(json!(all))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn github_link_repo(
+    db: tauri::State<'_, Database>,
+    session: tauri::State<'_, Session>,
+    project: String,
+    repository: String,
+) -> AppResult<Value> {
+    domain::id(&project)?;
+    let trimmed = repository.trim().to_owned();
+    if trimmed.is_empty() {
+        db.with_connection(|c| {
+            let tx = c.transaction()?;
+            tx.execute(
+                "UPDATE projects SET repository_url=NULL, selected_branch=NULL WHERE id=?1",
+                [&project],
+            )?;
+            tx.execute("DELETE FROM github_repositories WHERE project_id=?1", [&project])?;
+            tx.execute("DELETE FROM github_cache WHERE project_id=?1", [&project])?;
+            tx.execute("DELETE FROM github_sync_state WHERE project_id=?1", [&project])?;
+            tx.commit()?;
+            Ok(())
+        })?;
+        return Ok(json!({"unlinked": true}));
+    }
+
+    let (owner, name) = parse_repo(&trimmed)?;
+    let token = session.token()?;
+    let o_req = owner.clone();
+    let n_req = name.clone();
+    let meta = background(move || {
+        let c = client()?;
+        get(&c, &format!("/repos/{o_req}/{n_req}"), token.as_deref())
+    })
+    .await;
+
+    let (full_name, url, description, is_private, default_branch, warning) = match meta {
+        Ok(v) => {
+            let full = v["full_name"]
+                .as_str()
+                .unwrap_or(&format!("{owner}/{name}"))
+                .to_owned();
+            let html = v["html_url"]
+                .as_str()
+                .filter(|u| u.starts_with("https://github.com/"))
+                .unwrap_or(&format!("https://github.com/{full}"))
+                .to_owned();
+            let desc = v["description"].as_str().unwrap_or("").to_owned();
+            let priv_flag = v["private"].as_bool().unwrap_or(false);
+            let branch = v["default_branch"].as_str().unwrap_or("main").to_owned();
+            (full, html, desc, priv_flag, branch, None)
+        }
+        Err(e) => {
+            let full = format!("{owner}/{name}");
+            let html = format!("https://github.com/{full}");
+            (full, html, String::new(), false, "main".to_owned(), Some(e.message))
+        }
+    };
+
+    db.with_connection(|c| {
+        let tx = c.transaction()?;
+        let prev_repo: Option<String> = tx
+            .query_row("SELECT repository_url FROM projects WHERE id=?1", [&project], |r| r.get(0))
+            .optional()?
+            .flatten();
+        if prev_repo.as_deref() != Some(url.as_str()) {
+            tx.execute("DELETE FROM github_cache WHERE project_id=?1", [&project])?;
+            tx.execute("DELETE FROM github_sync_state WHERE project_id=?1", [&project])?;
+        }
+        tx.execute(
+            "UPDATE projects SET repository_url=?2, selected_branch=?3 WHERE id=?1",
+            params![project, url, default_branch],
+        )?;
+        tx.execute(
+            "INSERT INTO github_repositories(id,project_id,owner,name,full_name,url,description,is_private,default_branch,selected_branch)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
+             ON CONFLICT(project_id) DO UPDATE SET
+               owner=excluded.owner,
+               name=excluded.name,
+               full_name=excluded.full_name,
+               url=excluded.url,
+               description=excluded.description,
+               is_private=excluded.is_private,
+               default_branch=excluded.default_branch,
+               selected_branch=excluded.selected_branch,
+               updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')",
+            params![
+                domain::new_id(),
+                project,
+                owner,
+                name,
+                full_name,
+                url,
+                description,
+                if is_private { 1 } else { 0 },
+                default_branch,
+                default_branch
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    })?;
+
+    Ok(json!({
+        "full_name": full_name,
+        "url": url,
+        "default_branch": default_branch,
+        "is_private": is_private,
+        "warning": warning
+    }))
+}
+
+#[tauri::command]
+pub fn github_select_branch(
+    db: tauri::State<'_, Database>,
+    project: String,
+    branch: String,
+) -> AppResult<()> {
+    domain::id(&project)?;
+    let branch = domain::required(&branch, 255)?.to_owned();
+    db.with_connection(|c| {
+        let tx = c.transaction()?;
+        tx.execute(
+            "UPDATE projects SET selected_branch=?2 WHERE id=?1",
+            params![project, branch],
+        )?;
+        tx.execute(
+            "UPDATE github_repositories SET selected_branch=?2, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE project_id=?1",
+            params![project, branch],
+        )?;
+        tx.commit()?;
+        Ok(())
+    })
+}
+
+#[tauri::command]
+pub async fn github_sync_project_repo(
+    db: tauri::State<'_, Database>,
+    session: tauri::State<'_, Session>,
+    project: String,
+    branch: Option<String>,
+    page: Option<u32>,
+    force: Option<bool>,
+) -> AppResult<Value> {
+    domain::id(&project)?;
+    let page = page.unwrap_or(1).clamp(1, 50);
+    let force = force.unwrap_or(false);
+
+    let (repo_url, stored_branch, meta_etag, branches_etag, commits_etag) = db.with_connection(|c| {
+        let (repo_opt, sel_branch): (Option<String>, Option<String>) = c.query_row(
+            "SELECT repository_url,selected_branch FROM projects WHERE id=?1",
+            [&project],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let repo_url = repo_opt.ok_or_else(|| err("El proyecto no tiene un repositorio vinculado."))?;
+        let active_branch = branch
+            .clone()
+            .or(sel_branch)
+            .unwrap_or_else(|| "main".to_owned());
+        let get_etag = |key: &str| -> Option<String> {
+            if force {
+                return None;
+            }
+            c.query_row(
+                "SELECT etag FROM github_sync_state WHERE project_id=?1 AND resource_key=?2",
+                params![project, key],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .flatten()
+        };
+        let m_etag = get_etag("repo_meta");
+        let b_etag = get_etag("branches");
+        let c_etag = get_etag(&format!("commits:{active_branch}:page:{page}"));
+        Ok((repo_url, active_branch, m_etag, b_etag, c_etag))
+    })?;
+
+    let (owner, name) = parse_repo(&repo_url)?;
+    let token = session.token()?;
+    let active_branch = stored_branch.clone();
+
+    let res = background(move || {
+        let c = client()?;
+        let root = format!("/repos/{owner}/{name}");
+        let meta_res = get_conditional(&c, &root, token.as_deref(), meta_etag.as_deref())?;
+        let resolved_branch = if branch.is_some() {
+            active_branch.clone()
+        } else if let Some(ref body) = meta_res.body {
+            body["default_branch"]
+                .as_str()
+                .unwrap_or(&active_branch)
+                .to_owned()
+        } else {
+            active_branch.clone()
+        };
+
+        let branches_res = get_conditional(
+            &c,
+            &format!("{root}/branches?per_page=100"),
+            token.as_deref(),
+            branches_etag.as_deref(),
+        );
+        let commits_path = format!(
+            "{root}/commits?sha={}&per_page=30&page={page}",
+            resolved_branch.replace(' ', "%20")
+        );
+        let commits_res = get_conditional(
+            &c,
+            &commits_path,
+            token.as_deref(),
+            commits_etag.as_deref(),
+        )?;
+
+        Ok((
+            owner,
+            name,
+            resolved_branch,
+            meta_res,
+            branches_res,
+            commits_res,
+        ))
+    })
+    .await;
+
+    match res {
+        Err(e) => {
+            let _ = db.with_connection(|c| {
+                upsert_sync_state(
+                    c,
+                    &project,
+                    &format!("commits:{stored_branch}:page:{page}"),
+                    None,
+                    "error",
+                    Some(&e.message),
+                )
+            });
+            Err(e)
+        }
+        Ok((owner, name, resolved_branch, meta_res, branches_res, commits_res)) => {
+            let repo_full = meta_res
+                .body
+                .as_ref()
+                .and_then(|v| v["full_name"].as_str())
+                .map(|s| s.to_owned())
+                .unwrap_or_else(|| format!("{owner}/{name}"));
+            let repo_norm = repo_full.to_ascii_lowercase();
+            let not_modified = commits_res.body.is_none();
+
+            let (synced_count, has_more) = db.with_connection(|c| {
+                let tx = c.transaction()?;
+                if let Some(ref body) = meta_res.body {
+                    let html = body["html_url"]
+                        .as_str()
+                        .filter(|u| u.starts_with("https://github.com/"))
+                        .unwrap_or(&format!("https://github.com/{repo_full}"))
+                        .to_owned();
+                    let desc = body["description"].as_str().unwrap_or("").to_owned();
+                    let priv_flag = body["private"].as_bool().unwrap_or(false);
+                    let def_branch = body["default_branch"].as_str().unwrap_or("main").to_owned();
+                    tx.execute(
+                        "UPDATE projects SET selected_branch=coalesce(selected_branch, ?2) WHERE id=?1",
+                        params![project, def_branch],
+                    )?;
+                    tx.execute(
+                        "INSERT INTO github_repositories(id,project_id,owner,name,full_name,url,description,is_private,default_branch,selected_branch,last_synced_at)
+                         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+                         ON CONFLICT(project_id) DO UPDATE SET
+                           owner=excluded.owner,
+                           name=excluded.name,
+                           full_name=excluded.full_name,
+                           url=excluded.url,
+                           description=excluded.description,
+                           is_private=excluded.is_private,
+                           default_branch=excluded.default_branch,
+                           last_synced_at=excluded.last_synced_at,
+                           updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')",
+                        params![
+                            domain::new_id(),
+                            project,
+                            owner,
+                            name,
+                            repo_full,
+                            html,
+                            desc,
+                            if priv_flag { 1 } else { 0 },
+                            def_branch,
+                            resolved_branch
+                        ],
+                    )?;
+                } else {
+                    tx.execute(
+                        "UPDATE github_repositories SET last_synced_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE project_id=?1",
+                        [&project],
+                    )?;
+                }
+                upsert_sync_state(
+                    &tx,
+                    &project,
+                    "repo_meta",
+                    meta_res.etag.as_deref(),
+                    "ok",
+                    None,
+                )?;
+
+                if let Ok(ref b_res) = branches_res {
+                    if let Some(arr) = b_res.body.as_ref().and_then(Value::as_array) {
+                        tx.execute(
+                            "DELETE FROM github_cache WHERE project_id=?1 AND kind='branches'",
+                            [&project],
+                        )?;
+                        for b in arr {
+                            if let Some(item) = normalize("branches", b, &repo_norm) {
+                                tx.execute(
+                                    "INSERT INTO github_cache(id,project_id,kind,remote_key,title,state,url,body,updated_at)
+                                     VALUES (?1,?2,'branches',?3,?4,?5,?6,?7,?8)
+                                     ON CONFLICT(project_id,kind,remote_key) DO UPDATE SET title=excluded.title",
+                                    params![
+                                        domain::new_id(),
+                                        project,
+                                        item.key,
+                                        item.title,
+                                        item.state,
+                                        item.url,
+                                        item.body,
+                                        item.updated
+                                    ],
+                                )?;
+                            }
+                        }
+                    }
+                    upsert_sync_state(
+                        &tx,
+                        &project,
+                        "branches",
+                        b_res.etag.as_deref(),
+                        "ok",
+                        None,
+                    )?;
+                }
+
+                let mut count = 0_usize;
+                let mut more = false;
+                if let Some(arr) = commits_res.body.as_ref().and_then(Value::as_array) {
+                    more = arr.len() >= 30;
+                    for raw in arr {
+                        if let Some(rec) = parse_commit_value(raw, &repo_norm, &resolved_branch, false) {
+                            upsert_commit_row(&tx, &project, &rec)?;
+                            count += 1;
+                        }
+                    }
+                }
+                upsert_sync_state(
+                    &tx,
+                    &project,
+                    &format!("commits:{resolved_branch}:page:{page}"),
+                    commits_res.etag.as_deref(),
+                    if not_modified { "not_modified" } else { "ok" },
+                    None,
+                )?;
+                tx.commit()?;
+                Ok((count, more))
+            })?;
+
+            Ok(json!({
+                "repo": repo_full,
+                "branch": resolved_branch,
+                "page": page,
+                "syncedCommits": synced_count,
+                "hasMore": has_more,
+                "notModified": not_modified,
+                "rateLimitRemaining": commits_res.rate_remaining,
+            }))
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn github_fetch_commit_detail(
+    db: tauri::State<'_, Database>,
+    session: tauri::State<'_, Session>,
+    project: String,
+    commit_id: String,
+) -> AppResult<Value> {
+    domain::id(&project)?;
+    domain::id(&commit_id)?;
+    let (repo_full_name, sha, cached_files) = db.with_connection(|c| {
+        Ok(c.query_row(
+            "SELECT repo_full_name,sha,files_json FROM github_commits WHERE id=?1 AND project_id=?2",
+            params![commit_id, project],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?)),
+        )?)
+    })?;
+
+    if cached_files.is_some() {
+        return db.with_connection(|c| {
+            c.query_row(
+                "SELECT id,project_id,repo_full_name,sha,short_sha,branch,message,description,author_name,author_email,author_login,author_avatar,committed_at,url,files_json,additions,deletions FROM github_commits WHERE id=?1",
+                [&commit_id],
+                |r| {
+                    Ok(json!({
+                        "id": r.get::<_, String>(0)?,
+                        "project_id": r.get::<_, String>(1)?,
+                        "repo_full_name": r.get::<_, String>(2)?,
+                        "sha": r.get::<_, String>(3)?,
+                        "short_sha": r.get::<_, String>(4)?,
+                        "branch": r.get::<_, String>(5)?,
+                        "message": r.get::<_, String>(6)?,
+                        "description": r.get::<_, String>(7)?,
+                        "author_name": r.get::<_, String>(8)?,
+                        "author_email": r.get::<_, String>(9)?,
+                        "author_login": r.get::<_, String>(10)?,
+                        "author_avatar": r.get::<_, String>(11)?,
+                        "committed_at": r.get::<_, String>(12)?,
+                        "url": r.get::<_, String>(13)?,
+                        "files_json": r.get::<_, Option<String>>(14)?,
+                        "additions": r.get::<_, Option<i64>>(15)?,
+                        "deletions": r.get::<_, Option<i64>>(16)?,
+                    }))
+                },
+            )
+            .map_err(Into::into)
+        });
+    }
+
+    let (owner, name) = parse_repo(&repo_full_name)?;
+    let token = session.token()?;
+    let sha_req = sha.clone();
+    let raw = background(move || {
+        let c = client()?;
+        get(
+            &c,
+            &format!("/repos/{owner}/{name}/commits/{sha_req}"),
+            token.as_deref(),
+        )
+    })
+    .await?;
+
+    let rec = parse_commit_value(&raw, &repo_full_name, "", true)
+        .ok_or_else(|| err("No se pudo interpretar el detalle del commit."))?;
+    db.with_connection(|c| upsert_commit_row(c, &project, &rec))?;
+    Ok(json!({
+        "id": commit_id,
+        "project_id": project,
+        "repo_full_name": rec.repo_full_name,
+        "sha": rec.sha,
+        "short_sha": rec.sha.chars().take(7).collect::<String>(),
+        "message": rec.message,
+        "description": rec.description,
+        "author_name": rec.author_name,
+        "author_login": rec.author_login,
+        "author_avatar": rec.author_avatar,
+        "committed_at": rec.committed_at,
+        "url": rec.url,
+        "files_json": rec.files_json,
+        "additions": rec.additions,
+        "deletions": rec.deletions,
+    }))
+}
+
+#[tauri::command]
+pub async fn github_import_commit_url(
+    db: tauri::State<'_, Database>,
+    session: tauri::State<'_, Session>,
+    project: String,
+    url: String,
+) -> AppResult<Value> {
+    domain::id(&project)?;
+    let (owner, name, sha) = parse_commit_url(&url)?;
+    let target_repo = format!("{owner}/{name}").to_ascii_lowercase();
+
+    let linked_repo: String = db.with_connection(|c| {
+        let repo_opt: Option<String> = c.query_row(
+            "SELECT repository_url FROM projects WHERE id=?1",
+            [&project],
+            |r| r.get(0),
+        )?;
+        let raw = repo_opt.ok_or_else(|| err("Vincula primero un repositorio de GitHub a este proyecto."))?;
+        let (lo, ln) = parse_repo(&raw)?;
+        Ok(format!("{lo}/{ln}").to_ascii_lowercase())
+    })?;
+
+    if linked_repo != target_repo {
+        return Err(err(
+            "El commit pertenece a otro repositorio distinto al vinculado en este proyecto.",
+        ));
+    }
+
+    let token = session.token()?;
+    let o_req = owner.clone();
+    let n_req = name.clone();
+    let sha_req = sha.clone();
+    let raw = background(move || {
+        let c = client()?;
+        get(
+            &c,
+            &format!("/repos/{o_req}/{n_req}/commits/{sha_req}"),
+            token.as_deref(),
+        )
+    })
+    .await?;
+
+    let rec = parse_commit_value(&raw, &target_repo, "", true)
+        .ok_or_else(|| err("No se pudo interpretar el commit desde GitHub."))?;
+    let commit_id = db.with_connection(|c| upsert_commit_row(c, &project, &rec))?;
+    Ok(json!({
+        "id": commit_id,
+        "sha": rec.sha,
+        "short_sha": rec.sha.chars().take(7).collect::<String>(),
+        "message": rec.message,
+        "author_name": rec.author_name,
+        "committed_at": rec.committed_at,
+        "url": rec.url,
+    }))
+}
+
+struct Item {
+    kind: String,
+    key: String,
+    title: String,
+    state: String,
+    url: String,
+    body: String,
+    updated: String,
+}
+
+fn normalize(kind: &str, v: &Value, repo: &str) -> Option<Item> {
+    if kind == "issues" && v.get("pull_request").is_some() {
+        return None;
+    }
+    let key = match kind {
+        "commits" => string(v, "sha"),
+        "branches" => string(v, "name"),
+        "issues" | "pulls" | "milestones" => v["number"].as_u64()?.to_string(),
+        _ => v["id"].as_u64()?.to_string(),
+    };
+    if key.is_empty() {
+        return None;
+    }
+    let title = match kind {
+        "commits" => v["commit"]["message"].as_str().unwrap_or("Commit").to_owned(),
+        "branches" => string(v, "name"),
+        "releases" => {
+            let name = string(v, "name");
+            if name.is_empty() {
+                string(v, "tag_name")
+            } else {
+                name
+            }
+        }
+        "runs" => string(v, "name"),
+        _ => string(v, "title"),
+    };
+    let state = if kind == "runs" {
+        let c = string(v, "conclusion");
+        if c.is_empty() {
+            string(v, "status")
+        } else {
+            c
+        }
+    } else {
+        string(v, "state")
+    };
+    let url = string(v, "html_url");
+    Some(Item {
+        kind: kind.to_owned(),
+        key: format!("{repo}:{key}"),
+        title: title.chars().take(240).collect(),
+        state,
+        url: if url.starts_with("https://github.com/") {
+            url
+        } else {
+            String::new()
+        },
+        body: string(v, "body").chars().take(50_000).collect(),
+        updated: string(v, "updated_at"),
+    })
+}
+
+#[tauri::command]
+pub async fn github_sync(
+    db: tauri::State<'_, Database>,
+    session: tauri::State<'_, Session>,
+    project: String,
+) -> AppResult<Value> {
+    let repo: String = db.with_connection(|c| {
+        Ok(c.query_row(
+            "SELECT repository_url FROM projects WHERE id=?1",
+            [&project],
+            |r| r.get(0),
+        )?)
+    })?;
+    let (owner, name) = parse_repo(&repo)?;
+    let token = session.token()?;
+    let repo_key = format!("{}/{}", owner.to_ascii_lowercase(), name.to_ascii_lowercase());
+    let (items, partial, warnings) = background(move || {
+        let c = client()?;
+        let mut items = Vec::new();
+        let mut partial = Vec::new();
+        let mut warnings = Vec::new();
+        let root = format!("/repos/{owner}/{name}");
+        get(&c, &root, token.as_deref())?;
+        for (kind, path) in [
+            ("issues", "issues?state=all"),
+            ("pulls", "pulls?state=all"),
+            ("commits", "commits?"),
+            ("branches", "branches?"),
+            ("releases", "releases?"),
+            ("milestones", "milestones?state=all"),
+            ("runs", "actions/runs?"),
+        ] {
+            let mut group = Vec::new();
+            let mut failed = false;
+            for page in 1..=3 {
+                let sep = if path.ends_with('?') { "" } else { "&" };
+                let v = match get(
+                    &c,
+                    &format!("{root}/{path}{sep}per_page=100&page={page}"),
+                    token.as_deref(),
+                ) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        warnings.push(format!("{kind}: {}", e.message));
+                        failed = true;
+                        break;
+                    }
+                };
+                let arr = if kind == "runs" {
+                    v["workflow_runs"].as_array()
+                } else {
+                    v.as_array()
+                };
+                let Some(arr) = arr else {
+                    warnings.push(format!("{kind}: formato inesperado"));
+                    failed = true;
+                    break;
+                };
+                for row in arr {
+                    if let Some(item) = normalize(kind, row, &repo_key) {
+                        group.push(item);
+                    }
+                }
+                if arr.len() < 100 {
+                    break;
+                }
+                if page == 3 {
+                    partial.push(kind.to_owned());
+                }
+            }
+            if !failed {
+                items.push((kind.to_owned(), group));
+            }
+        }
+        Ok((items, partial, warnings))
+    })
+    .await?;
+
+    let count = db.with_connection(|c| {
+        let tx = c.transaction()?;
+        let current: String =
+            tx.query_row("SELECT repository_url FROM projects WHERE id=?1", [&project], |r| r.get(0))?;
+        if current != repo {
+            return Err(err("El repositorio cambió durante la sincronización."));
+        }
+        let mut count = 0;
+        for (kind, group) in items {
+            tx.execute(
+                "DELETE FROM github_cache WHERE project_id=?1 AND kind=?2",
+                params![project, kind],
+            )?;
+            for i in group {
+                tx.execute(
+                    "INSERT INTO github_cache(id,project_id,kind,remote_key,title,state,url,body,updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9) ON CONFLICT(project_id,kind,remote_key) DO UPDATE SET title=excluded.title,state=excluded.state,url=excluded.url,body=excluded.body,updated_at=excluded.updated_at",
+                    params![
+                        domain::new_id(),
+                        project,
+                        i.kind,
+                        i.key,
+                        i.title,
+                        i.state,
+                        i.url,
+                        i.body,
+                        i.updated
+                    ],
+                )?;
+                count += 1;
+            }
+        }
+        tx.commit()?;
+        Ok(count)
+    })?;
+    Ok(json!({"count": count, "partial": partial, "warnings": warnings}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_github() {
+        assert_eq!(
+            parse_repo("git@github.com:owner/repo.git").unwrap(),
+            ("owner".into(), "repo".into())
+        );
+        for bad in [
+            "https://evil.com/o/r",
+            "https://github.com/o/../r",
+            "o/r?x=1",
+            "o/r%2Ffoo",
+        ] {
+            assert!(parse_repo(bad).is_err());
+        }
+    }
+
+    #[test]
+    fn validates_commit_urls() {
+        assert_eq!(
+            parse_commit_url("https://github.com/programmerbaez/AegisLab/commit/1234567890abcdef").unwrap(),
+            ("programmerbaez".into(), "AegisLab".into(), "1234567890abcdef".into())
+        );
+        assert!(parse_commit_url("https://gitlab.com/a/b/commit/1234567").is_err());
+        assert!(parse_commit_url("https://github.com/a/b/commit/xyz").is_err());
+    }
+}
 
 // GitHub Projects v2, GraphQL read-only. A project can belong to a user or organization.
 #[tauri::command]
-pub async fn github_project(session:tauri::State<'_,Session>,owner:String,number:i32,organization:bool)->AppResult<Value>{
- let owner=owner.trim().to_owned();if owner.is_empty()||owner.len()>100||!owner.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-')||number<1{return Err(err("Propietario o número de proyecto inválido."))}
- let token=session.token()?.ok_or_else(||err("GitHub Projects requiere una sesión con permisos de lectura de proyectos."))?;
- background(move||{let client=client()?;let kind=if organization{"organization"}else{"user"};let query=format!(r#"query($owner:String!,$number:Int!,$cursor:String){{ {kind}(login:$owner){{ projectV2(number:$number){{ title url closed items(first:100,after:$cursor){{ pageInfo{{hasNextPage endCursor}} nodes{{ id fieldValueByName(name:"Status"){{... on ProjectV2ItemFieldSingleSelectValue{{name}}}} content{{ ... on DraftIssue{{title}} ... on Issue{{title url}} ... on PullRequest{{title url}} }} }} }} }} }} }}"#);
- let mut cursor=Value::Null;let mut items=Vec::new();let mut title=String::new();let mut url=String::new();let mut partial=false;for page in 1..=3{let response=client.post("https://api.github.com/graphql").bearer_auth(&token).json(&json!({"query":query,"variables":{"owner":owner,"number":number,"cursor":cursor}})).send().map_err(|_|err("No se pudo consultar GitHub Projects."))?;if !response.status().is_success(){return Err(err("GitHub Projects rechazó la consulta. Comprueba los permisos."))}let mut bytes=Vec::new();response.take(10_000_001).read_to_end(&mut bytes).map_err(|_|err("Respuesta incompleta."))?;if bytes.len()>10_000_000{return Err(err("Respuesta demasiado grande."))}let v:Value=serde_json::from_slice(&bytes).map_err(|_|err("Respuesta GraphQL inválida."))?;if v["errors"].as_array().map(|a|!a.is_empty()).unwrap_or(false){return Err(err("GitHub Projects devolvió un error. Verifica propietario, tipo, número y permisos de lectura."))}let p=&v["data"][kind]["projectV2"];if p.is_null(){return Err(err("Proyecto no encontrado."))}title=string(p,"title");url=string(p,"url");let nodes=p["items"]["nodes"].as_array().ok_or_else(||err("Formato de proyecto inesperado."))?;for row in nodes{items.push(json!({"id":row["id"],"title":row["content"]["title"].as_str().unwrap_or("Restricted item"),"url":row["content"]["url"],"status":row["fieldValueByName"]["name"]}));}if p["items"]["pageInfo"]["hasNextPage"].as_bool()!=Some(true){break}cursor=p["items"]["pageInfo"]["endCursor"].clone();if cursor.is_null(){break}if page==3{partial=true;}}Ok(json!({"title":title,"url":url,"items":items,"partial":partial}))}).await
+pub async fn github_project(
+    session: tauri::State<'_, Session>,
+    owner: String,
+    number: i32,
+    organization: bool,
+) -> AppResult<Value> {
+    let owner = owner.trim().to_owned();
+    if owner.is_empty()
+        || owner.len() > 100
+        || !owner.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        || number < 1
+    {
+        return Err(err("Propietario o número de proyecto inválido."));
+    }
+    let token = session
+        .token()?
+        .ok_or_else(|| err("GitHub Projects requiere una sesión con permisos de lectura de proyectos."))?;
+    background(move || {
+        let client = client()?;
+        let kind = if organization { "organization" } else { "user" };
+        let query = format!(
+            r#"query($owner:String!,$number:Int!,$cursor:String){{ {kind}(login:$owner){{ projectV2(number:$number){{ title url closed items(first:100,after:$cursor){{ pageInfo{{hasNextPage endCursor}} nodes{{ id fieldValueByName(name:"Status"){{... on ProjectV2ItemFieldSingleSelectValue{{name}}}} content{{ ... on DraftIssue{{title}} ... on Issue{{title url}} ... on PullRequest{{title url}} }} }} }} }} }} }}"#
+        );
+        let mut cursor = Value::Null;
+        let mut items = Vec::new();
+        let mut title = String::new();
+        let mut url = String::new();
+        let mut partial = false;
+        for page in 1..=3 {
+            let response = client
+                .post("https://api.github.com/graphql")
+                .bearer_auth(&token)
+                .json(&json!({"query": query, "variables": {"owner": owner, "number": number, "cursor": cursor}}))
+                .send()
+                .map_err(|_| err("No se pudo consultar GitHub Projects."))?;
+            if !response.status().is_success() {
+                return Err(err(
+                    "GitHub Projects rechazó la consulta. Comprueba los permisos.",
+                ));
+            }
+            let mut bytes = Vec::new();
+            response
+                .take(10_000_001)
+                .read_to_end(&mut bytes)
+                .map_err(|_| err("Respuesta incompleta."))?;
+            if bytes.len() > 10_000_000 {
+                return Err(err("Respuesta demasiado grande."));
+            }
+            let v: Value =
+                serde_json::from_slice(&bytes).map_err(|_| err("Respuesta GraphQL inválida."))?;
+            if v["errors"]
+                .as_array()
+                .map(|a| !a.is_empty())
+                .unwrap_or(false)
+            {
+                return Err(err(
+                    "GitHub Projects devolvió un error. Verifica propietario, tipo, número y permisos de lectura.",
+                ));
+            }
+            let p = &v["data"][kind]["projectV2"];
+            if p.is_null() {
+                return Err(err("Proyecto no encontrado."));
+            }
+            title = string(p, "title");
+            url = string(p, "url");
+            let nodes = p["items"]["nodes"]
+                .as_array()
+                .ok_or_else(|| err("Formato de proyecto inesperado."))?;
+            for row in nodes {
+                items.push(json!({
+                    "id": row["id"],
+                    "title": row["content"]["title"].as_str().unwrap_or("Restricted item"),
+                    "url": row["content"]["url"],
+                    "status": row["fieldValueByName"]["name"]
+                }));
+            }
+            if p["items"]["pageInfo"]["hasNextPage"].as_bool() != Some(true) {
+                break;
+            }
+            cursor = p["items"]["pageInfo"]["endCursor"].clone();
+            if cursor.is_null() {
+                break;
+            }
+            if page == 3 {
+                partial = true;
+            }
+        }
+        Ok(json!({"title": title, "url": url, "items": items, "partial": partial}))
+    })
+    .await
 }

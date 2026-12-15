@@ -10,7 +10,7 @@ DevFlow/
 │   ├── styles/              # Estilos y temas
 │   └── main.tsx
 ├── src-tauri/
-│   ├── migrations/          # 001 (base), 002 (productividad)
+│   ├── migrations/          # 001 (base), 002 (productividad), 003 (tableros y GitHub)
 │   ├── src/
 │   │   ├── database/        # Conexión mutex, WAL, migraciones y recuperación
 │   │   ├── domain/          # Modelos y validaciones de dominio
@@ -28,6 +28,6 @@ DevFlow/
 └── docs/                    # Decisiones, verificación y operación
 ```
 
-La UI invoca comandos Tauri por `features/product/model.ts`. `Context` comparte instantáneas y selección, `App.tsx` coordina navegación y mutaciones. `Editor.tsx` presenta formularios validados también por Rust. `Views.tsx` muestra dashboard, proyectos, tareas, tablero, ciclos, hitos, documentación, analytics y búsqueda. `Settings.tsx` contiene preferencias, intercambio, reglas y GitHub. `MarkdownEditor.tsx` conserva el contenido como Markdown y bloquea HTML, imágenes y enlaces remotos activos en la vista previa.
+La UI invoca comandos Tauri por `features/product/model.ts`. `Context` comparte instantáneas y selección, `App.tsx` coordina navegación y mutaciones. `Editor.tsx` presenta formularios validados también por Rust y los commits vinculados a tareas. `Views.tsx` muestra dashboard, proyectos, tareas, columnas dinámicas por proyecto, ciclos, hitos, documentación, analytics y búsqueda. `Settings.tsx` contiene preferencias, intercambio, reglas, sincronización e historial de GitHub cacheado. `MarkdownEditor.tsx` conserva el contenido como Markdown y bloquea HTML, imágenes y enlaces remotos activos en la vista previa.
 
-SQLite es fuente de verdad. `product.rs` contiene las operaciones de la candidata; su separación posterior en submódulos CRUD, respaldos e intercambio es una mejora de mantenimiento recomendada. Las operaciones críticas son transaccionales. GitHub utiliza un cliente HTTP con destino fijo y sin redirecciones. La app no contiene servidor remoto.
+SQLite es fuente de verdad. La migración 003 respalda la base de datos antes de aplicar el cambio y conserva tareas al asignarlas a columnas por proyecto. `product.rs` contiene las operaciones de la candidata; su separación posterior en submódulos CRUD, respaldos e intercambio es una mejora de mantenimiento recomendada. Las operaciones críticas son transaccionales. GitHub utiliza un cliente HTTP con destino fijo y sin redirecciones. La app no contiene servidor remoto.

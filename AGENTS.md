@@ -6,6 +6,7 @@ DevFlow es una aplicación local-first, MIT, desarrollada por Andrés Báez. Lee
 - Objetivos: macOS 12+ Intel/ARM64 y Windows 10+ x64; ARM64 Windows adicional. No afirmar compatibilidad sin comprobar compilación y ejecución.
 - Mantener Rust/Tauri y SQLite como fuente persistente. React/TypeScript estricto. Contexto React para el estado compartido. No introducir datos ficticios permanentes.
 - Separar lógica de dominio, datos, IPC, integraciones y componentes. Añadir migraciones versionadas; no reescribir migraciones aplicadas ni borrar bases de datos.
+- Las migraciones que transforman datos existentes deben crear un respaldo consistente antes de aplicarse. Para el esquema 003, verificar conservación y aislamiento con `python3 tests/test_product_schema.py -v`.
 - SQL parametrizado; identificadores dinámicos exclusivamente desde listas permitidas. Validar UUID, campos, ámbitos y relaciones desde Rust. Usar transacciones para cambios relacionados.
 - No guardar tokens, contraseñas ni secretos en SQLite, localStorage, repositorio, logs o archivos de configuración. No enviar datos sin acción explícita. La integración GitHub actual es de lectura.
 - Mantener permisos mínimos de Tauri y CSP. No permitir HTML remoto privilegiado, comandos arbitrarios ni acceso indiscriminado al sistema de archivos.
