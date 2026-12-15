@@ -10,6 +10,7 @@ Centro de gestión de proyectos de software local-first, gratuito y de código a
 - Gestión de incidencias: secuencias por proyecto, tipos, prioridades, estimaciones, fechas, etiquetas, responsables, ciclos y hitos.
 - Tablero Kanban con arrastrar y soltar, orden persistente, alternativa mediante selectores de estado y filtros.
 - Tableros por proyecto con columnas personalizables, categorías semánticas y migración de datos no destructiva con respaldo previo.
+- Espacio contextual por proyecto (resumen, tablero, commits, ciclos, roadmap, documentos y configuración); el panel de commits del tablero permite buscar, filtrar, sincronizar, redimensionar y vincular commits desde la caché local.
 - Dashboard, resumen del proyecto, búsqueda global, bandeja de vencimientos y actividad, estadísticas de progreso, velocidad y burndown retrospectivo.
 - Planificación de ciclos y sprints, hitos y versiones, asignación de tareas existentes y nuevas.
 - Documentos jerárquicos con editor Markdown, bloques reordenables, tablas, listas de verificación y vista previa. Sin HTML remoto ni carga de imágenes remotas.

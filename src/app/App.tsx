@@ -24,6 +24,7 @@ import {
   errorText,
   text,
   translate,
+  projectProgress,
   type Data,
   type Row,
   type Table,
@@ -36,13 +37,15 @@ import {
   Documents,
   Inbox,
   ProjectOverview,
+  ProjectCommits,
   Projects,
+  ProjectSettings,
   SearchView,
   Stages,
   Tasks,
 } from '../features/product/Views';
 import { Automation, GitHub, Settings } from '../features/product/Settings';
-import { suggestPrefix } from '../features/product/ui';
+import { StatusBadge, suggestPrefix } from '../features/product/ui';
 
 function accentTokens(hex: string) {
   const match = hex.match(/^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i);
@@ -98,8 +101,25 @@ export function App() {
     () => projects.filter((p) => !p.archived_at && p.status !== 'archived'),
     [projects],
   );
-  const project =
+  const savedProjectRoute = data.settings.last_view?.match(/^\/projects\/([^/]+)\/(overview|board|commits|cycles|roadmap|documents|settings)$/);
+  const selectedProject =
     activeProjects.find((p) => p.id === data.settings.project) ?? activeProjects[0];
+  const projectRoute = location.pathname.match(/^\/projects\/([^/]+)\/(overview|board|commits|cycles|roadmap|documents|settings)$/);
+  const projectRoutePath = projectRoute?.[0];
+  const savedProjectRoutePath = savedProjectRoute?.[0];
+  const savedProjectRouteId = savedProjectRoute?.[1];
+  const projectRouteActive = !!projectRoutePath;
+  let routeProjectId: string | undefined;
+  try {
+    routeProjectId = projectRoute ? decodeURIComponent(projectRoute[1]) : undefined;
+  } catch {
+    routeProjectId = undefined;
+  }
+  const routeProject = projectRoute
+    ? activeProjects.find((p) => p.id === routeProjectId)
+    : undefined;
+  const routeProjectIdResolved = routeProject?.id;
+  const project = projectRoute ? routeProject : selectedProject;
   const tasks = useMemo(
     () => data.tasks.filter((x) => x.project_id === project?.id),
     [data.tasks, project?.id],
@@ -168,25 +188,37 @@ export function App() {
     if (!loaded || restored.current) return;
     restored.current = true;
     const view = data.settings.last_view;
+      const contextualView = savedProjectRoutePath && activeProjects.some((candidate) => candidate.id === savedProjectRouteId);
     if (
       data.settings.restore_view !== 'false' &&
       view &&
-      navigation.some((n) => n.path === view) &&
+      (navigation.some((n) => n.path === view) || contextualView) &&
       location.pathname === '/'
     ) {
       navigate(view, { replace: true });
     }
-  }, [loaded, data.settings.last_view, data.settings.restore_view, location.pathname, navigate]);
+  }, [loaded, data.settings.last_view, data.settings.restore_view, location.pathname, navigate, savedProjectRoutePath, savedProjectRouteId, activeProjects]);
+
+  useEffect(() => {
+    if (!loaded || !projectRouteActive) return;
+    if (!routeProject) {
+      navigate('/projects', { replace: true });
+      return;
+    }
+    if (data.settings.project !== routeProjectIdResolved) {
+      void api('save_setting', { key: 'project', value: routeProjectIdResolved }).then(refresh).catch(() => undefined);
+    }
+  }, [loaded, projectRouteActive, routeProject, routeProjectIdResolved, data.settings.project, navigate, refresh]);
 
   useEffect(() => {
     if (
       loaded &&
       data.settings.onboarded === 'true' &&
-      navigation.some((n) => n.path === location.pathname)
+      (navigation.some((n) => n.path === location.pathname) || projectRouteActive)
     ) {
       void api('save_setting', { key: 'last_view', value: location.pathname }).catch(() => undefined);
     }
-  }, [loaded, data.settings.onboarded, location.pathname]);
+  }, [loaded, data.settings.onboarded, location.pathname, projectRouteActive]);
 
   useEffect(() => {
     if (!notice) return;
@@ -363,7 +395,12 @@ export function App() {
     );
   }
 
-  const currentNav = navigation.find((n) => n.path === location.pathname);
+  const contextualTab = projectRoute?.[2];
+  const currentNav = navigation.find((n) => n.path === location.pathname) ??
+    (contextualTab ? navigation.find((n) => ({
+      overview: '/project', board: '/boards', commits: '/integrations',
+      cycles: '/cycles', roadmap: '/roadmap', documents: '/documents', settings: '/settings',
+    }[contextualTab]) === n.path) : undefined);
   const pageTitle = currentNav
     ? language === 'es'
       ? currentNav.label
@@ -609,15 +646,58 @@ export function App() {
           )}
 
           <main id="main-content">
+            {projectRoute && project && (
+              <>
+                <section className="project-context-heading">
+                  <div className="project-context-identity">
+                    <span className="project-context-icon" style={{ background: text(project, 'color') || 'var(--accent-soft)' }}>{text(project, 'icon') || '◈'}</span>
+                    <div>
+                      <h1>{text(project, 'name')}</h1>
+                      <p className="muted">{text(project, 'description')}</p>
+                      <small className="muted">{text(project, 'repository_url') || t('Sin repositorio vinculado', 'No repository linked')}{project.selected_branch ? ` · ${text(project, 'selected_branch')}` : ''}</small>
+                    </div>
+                  </div>
+                  <div className="project-context-progress">
+                    <StatusBadge value={text(project, 'status')} />
+                    <small>{projectProgress(tasks, data.project_columns.filter((column) => column.project_id === project.id && !column.archived_at)).percent ?? '—'}%</small>
+                  </div>
+                </section>
+                <nav className="project-context-tabs" aria-label={t('Secciones del proyecto', 'Project sections')}>
+                  {([
+                    ['overview', t('Resumen', 'Overview')],
+                    ['board', t('Tablero', 'Board')],
+                    ['commits', t('Commits', 'Commits')],
+                    ['cycles', t('Sprints', 'Cycles')],
+                    ['roadmap', t('Roadmap', 'Roadmap')],
+                    ['documents', t('Documentación', 'Documents')],
+                    ['settings', t('Configuración', 'Settings')],
+                  ] as const).map(([tab, label]) => (
+                    <NavLink key={tab} to={`/projects/${project.id}/${tab}`} className={({ isActive }) => `project-context-tab ${isActive ? 'active' : ''}`}>
+                      {label}
+                    </NavLink>
+                  ))}
+                  <span className="top-spacer" />
+                  <button type="button" onClick={() => edit({ table: 'tasks' })}><Plus size={14} />{t('Nueva tarjeta', 'New card')}</button>
+                  <button type="button" onClick={() => edit({ table: 'project_columns', defaults: { project_id: project.id } })}><Plus size={14} />{t('Nueva columna', 'New column')}</button>
+                </nav>
+              </>
+            )}
             <Routes>
               <Route path="/" element={<Dashboard />} />
               <Route path="/projects" element={<Projects />} />
               <Route path="/project" element={<ProjectOverview />} />
+              <Route path="/projects/:projectId/overview" element={<ProjectOverview />} />
               <Route path="/tasks" element={<Tasks key={`tasks-${project?.id}`} />} />
               <Route path="/boards" element={<Tasks board key={`boards-${project?.id}`} />} />
+              <Route path="/projects/:projectId/board" element={<Tasks board key={`board-${project?.id}`} />} />
+              <Route path="/projects/:projectId/commits" element={<ProjectCommits key={project?.id} />} />
               <Route path="/cycles" element={<Stages key={`cycles-${project?.id}`} table="cycles" />} />
+              <Route path="/projects/:projectId/cycles" element={<Stages key={`cycles-${project?.id}`} table="cycles" />} />
               <Route path="/roadmap" element={<Stages key={`milestones-${project?.id}`} table="milestones" />} />
+              <Route path="/projects/:projectId/roadmap" element={<Stages key={`milestones-${project?.id}`} table="milestones" />} />
               <Route path="/documents" element={<Documents key={project?.id} />} />
+              <Route path="/projects/:projectId/documents" element={<Documents key={project?.id} />} />
+              <Route path="/projects/:projectId/settings" element={<ProjectSettings />} />
               <Route path="/integrations" element={<GitHub key={project?.id} login={login} setLogin={setLogin} />} />
               <Route path="/analytics" element={<Analytics />} />
               <Route path="/automation" element={<Automation />} />

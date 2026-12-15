@@ -12,6 +12,8 @@
 - Mejora integral de UI/UX: sistema visual claro/oscuro, tokens de estado y prioridad, barra lateral agrupada con badge de bandeja, modal de atajos de teclado, toast no intrusivo, editor Markdown en vista dividida, selector de colores, tablero Kanban con indicadores de arrastre y búsqueda global ampliada.
 - Tableros dinámicos por proyecto con migración SQLite 003 respaldada, columnas personalizadas, movimientos persistentes y progreso por categoría semántica.
 - Caché/sincronización manual de commits de GitHub, relaciones commit-tarea muchos-a-muchos, sugerencias locales y detalle de desarrollo vinculado.
+- Workspace contextual por proyecto con rutas persistibles; panel lateral de commits con tamaño/visibilidad por proyecto, filtros, carga de páginas, cronología y vinculación por arrastre.
+- DnD nativo reforzado con autodesplazamiento, cancelación Escape y alternativas accesibles para mover tarjetas/columnas; no se añadió biblioteca de arrastre.
 - Pruebas SQL adicionales, pruebas de integración Rust y Vitest; documentación y scripts.
 - Sin compilación nativa certificada, lockfiles resueltos ni instaladores.
 

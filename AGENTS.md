@@ -11,6 +11,7 @@ DevFlow es una aplicación local-first, MIT, desarrollada por Andrés Báez. Lee
 - No guardar tokens, contraseñas ni secretos en SQLite, localStorage, repositorio, logs o archivos de configuración. No enviar datos sin acción explícita. La integración GitHub actual es de lectura.
 - Mantener permisos mínimos de Tauri y CSP. No permitir HTML remoto privilegiado, comandos arbitrarios ni acceso indiscriminado al sistema de archivos.
 - Conservar portabilidad y funcionamiento sin conexión. Evitar nuevos procesos y dependencias innecesarias. Revisar MSRV, SDK y WebView antes de cambiar versiones.
+- Mantener las rutas contextuales del proyecto aisladas por workspace. El DnD de tarjetas/columnas/commits debe persistir por comandos existentes y conservar alternativas de teclado; no introducir dependencias sin justificar.
 - Al modificar: ejecutar `npm run check`, `npm run test`, `npm run build:web` y `cargo test` cuando el entorno lo permita. Ejecutar las pruebas SQL opcionales. Generar y conservar lockfiles tras resolver dependencias. No inventar resultados.
 - Actualizar documentación y CHANGELOG. Commits pequeños y descriptivos en español; no hacer push, publicar releases ni modificar datos reales sin autorización.
 - No eliminar funciones existentes para resolver errores. Reportar limitaciones y pruebas no ejecutadas. No presentar el número de versión 1.0.0 como garantía de estabilidad.
