@@ -406,6 +406,7 @@ export function GitHub({
   const polling = useRef(false);
   const timer = useRef<number | null>(null);
   const nextInterval = useRef(5);
+  const rememberRef = useRef(remember);
   const [repos, setRepos] = useState<Repo[]>([]);
   const [query, setQuery] = useState('');
   const [kind, setKind] = useState('issues');
@@ -419,6 +420,7 @@ export function GitHub({
   const [selectedCommit, setSelectedCommit] = useState<Record<string, unknown> | null>(null);
   const [selectedBranch, setSelectedBranch] = useState(text(c.project ?? { id: '' }, 'selected_branch'));
   const p = c.project;
+  useEffect(() => { rememberRef.current = remember; }, [remember]);
 
   useEffect(() => {
     void api<boolean>('github_oauth_enabled').then(setOauthEnabled);
@@ -429,32 +431,34 @@ export function GitHub({
 
   useEffect(() => {
     if (!device) return;
-    if (remaining <= 0) {
-      polling.current = false;
-      void api('github_oauth_cancel');
-      setDevice(null);
-      setAuthError(c.t('El código de autorización ha caducado.', 'Authorization code expired.'));
-      return;
-    }
     const timer = window.setInterval(() => setRemaining((n) => Math.max(0, n - 1)), 1000);
     return () => window.clearInterval(timer);
+  }, [device]);
+
+  useEffect(() => {
+    if (!device || remaining > 0) return;
+    polling.current = false;
+    if (timer.current !== null) window.clearTimeout(timer.current);
+    void api('github_oauth_cancel');
+    setDevice(null);
+    setAuthError(c.t('El código de autorización ha caducado.', 'Authorization code expired.'));
   }, [c, device, remaining]);
 
   useEffect(() => {
     if (!device || !polling.current) return;
     let cancelled = false;
+    nextInterval.current = device.interval;
     const poll = async () => {
       try {
         const status = await api<{ pending?: boolean; login?: string; interval?: number }>('github_oauth_poll', {
           interval: nextInterval.current,
-          expiresIn: remaining,
-          remember,
+          expiresIn: device.expiresIn,
+          remember: rememberRef.current,
         });
         if (cancelled) return;
         if (status.pending) {
-          nextInterval.current = status.interval ?? device.interval;
-          if (timer.current !== null) window.clearTimeout(timer.current);
-          timer.current = window.setTimeout(() => void poll(), (status.interval ?? device.interval) * 1000);
+          nextInterval.current = status.interval ?? nextInterval.current;
+          timer.current = window.setTimeout(() => void poll(), nextInterval.current * 1000);
         } else if (status.login) {
           setLogin(status.login); setDevice(null); polling.current = false;
         }
@@ -462,9 +466,9 @@ export function GitHub({
         if (!cancelled) { setAuthError(String(e)); setDevice(null); polling.current = false; }
       }
     };
-    void poll();
+    timer.current = window.setTimeout(() => void poll(), device.interval * 1000);
     return () => { cancelled = true; if (timer.current !== null) window.clearTimeout(timer.current); };
-  }, [device, remember, remaining, setLogin]);
+  }, [device, setLogin]);
 
   const projectCache = c.data.github_cache.filter((r) => r.project_id === p?.id);
   const repoRecord = c.data.github_repositories.find((r) => r.project_id === p?.id);
@@ -523,7 +527,7 @@ export function GitHub({
             </button>
           </div>
         ) : !oauthEnabled ? (
-          <p role="status">{c.t('La autorización oficial de GitHub no está habilitada. Configura el Client ID de la GitHub App al compilar.', 'Official GitHub authorization is not enabled. Configure the GitHub App Client ID at build time.')}</p>
+          <p role="status">{c.t('La autorización de GitHub no está disponible en esta compilación.', 'GitHub authorization is unavailable in this build.')}</p>
         ) : device ? (
           <div role="status" aria-live="polite">
             <p>{c.t('Introduce este código en GitHub:', 'Enter this code on GitHub:')}</p>

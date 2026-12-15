@@ -107,8 +107,8 @@ La restauración de una copia requiere que el esquema coincida con la versión a
 
 ## Limitaciones y decisiones explícitas
 
-- Candidata no compilada en este entorno: no hay Rust/Cargo y no se pudo completar la instalación npm. La compatibilidad real de Monterey, WebView2, Intel, Apple Silicon y Windows debe verificarse en cada plataforma. No se han probado APIs reales de GitHub ni se incluyen instaladores.
-- OAuth Device Flow requiere Client ID de GitHub App configurado al compilar y Device Flow habilitado; la conexión real no se ha probado contra la App registrada. Véase `docs/GITHUB_OAUTH_SETUP.md`. Sin webhooks, sincronización incremental automática, escrituras remotas ni resolución bidireccional de conflictos.
+- La build macOS Intel se completó en este entorno; la compatibilidad de ejecución en cada versión de Monterey, Apple Silicon y Windows/WebView2 debe verificarse en sus plataformas. No se han probado APIs reales de GitHub.
+- OAuth Device Flow usa por defecto el Client ID público oficial de la GitHub App y queda habilitado en compilaciones macOS y Windows; desarrolladores externos pueden sobrescribirlo con `DEVFLOW_GITHUB_CLIENT_ID`. No requiere `.env` ni Client Secret. La conexión real sigue requiriendo verificar Device Flow habilitado en GitHub. Véase `docs/GITHUB_OAUTH_SETUP.md`. Sin webhooks, sincronización incremental automática, escrituras remotas ni resolución bidireccional de conflictos.
 - La colaboración es intercambio manual de copias y responsables locales; no hay cuentas compartidas, fusión automática, servidor de colaboración ni edición simultánea.
 - El editor es un editor Markdown por bloques, no un clon completo de Notion (sin bloques de bases de datos, multimedia remota o colaboración en vivo).
 - Las automatizaciones tienen un disparador por estado y una acción de prioridad. No existe un motor general de workflows, temporizadores o scripts.

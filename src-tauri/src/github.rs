@@ -16,10 +16,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-const CLIENT_ID: &str = match option_env!("DEVFLOW_GITHUB_CLIENT_ID") {
-    Some(value) => value,
-    None => "",
-};
+const DEFAULT_CLIENT_ID: &str = "Iv23lincGUt8C6F0BAJY";
+const fn resolve_client_id(configured: Option<&'static str>) -> &'static str {
+    match configured {
+        Some(value) if value.len() > 0 => value,
+        Some(_) | None => DEFAULT_CLIENT_ID,
+    }
+}
+const CLIENT_ID: &str = resolve_client_id(option_env!("DEVFLOW_GITHUB_CLIENT_ID"));
 const OAUTH_KEY: &str = "github.oauth.session";
 const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 
@@ -185,19 +189,36 @@ fn refresh_credentials(c: &mut Credentials) -> AppResult<()> {
     let value: OAuthResponse = response
         .json()
         .map_err(|_| err("Respuesta de renovación inesperada."))?;
+    apply_refresh_response(c, value)
+}
+
+fn apply_refresh_response(c: &mut Credentials, value: OAuthResponse) -> AppResult<()> {
     let access = value
         .access_token
+        .filter(|token| !token.is_empty())
         .ok_or_else(|| err("La sesión expiró; vuelve a autorizar GitHub."))?;
-    c.access_token = access;
-    c.refresh_token = value.refresh_token.or_else(|| c.refresh_token.take());
-    c.expires_at = value
+    let refresh = value
+        .refresh_token
+        .filter(|token| !token.is_empty())
+        .ok_or_else(|| err("GitHub no renovó la sesión; vuelve a autorizar."))?;
+    let expires_in = value
         .expires_in
-        .map(|s| Instant::now() + Duration::from_secs(s));
-    c.refresh_expires_at = value
+        .filter(|seconds| *seconds > 0)
+        .ok_or_else(|| err("GitHub devolvió una expiración no válida; vuelve a autorizar."))?;
+    let refresh_expires_in = value
         .refresh_token_expires_in
-        .map(|s| Instant::now() + Duration::from_secs(s))
-        .or(c.refresh_expires_at);
+        .filter(|seconds| *seconds > 0)
+        .ok_or_else(|| err("GitHub devolvió una renovación no válida; vuelve a autorizar."))?;
+    c.access_token = access;
+    c.refresh_token = Some(refresh);
+    c.expires_at = Some(Instant::now() + Duration::from_secs(expires_in));
+    c.refresh_expires_at = Some(Instant::now() + Duration::from_secs(refresh_expires_in));
     Ok(())
+}
+
+fn next_poll_interval(current: u64, server_interval: Option<u64>) -> u64 {
+    let minimum = current.saturating_add(5);
+    server_interval.unwrap_or(minimum).max(minimum)
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -234,6 +255,7 @@ struct OAuthResponse {
     refresh_token: Option<String>,
     expires_in: Option<u64>,
     refresh_token_expires_in: Option<u64>,
+    interval: Option<u64>,
     error: Option<String>,
 }
 
@@ -819,7 +841,8 @@ pub async fn github_oauth_poll(
         match auth.error.as_deref() {
             Some("authorization_pending") => return Ok(json!({"pending": true})),
             Some("slow_down") => {
-                return Ok(json!({"pending": true, "interval": interval.saturating_add(5)}));
+                let next = next_poll_interval(interval, auth.interval);
+                return Ok(json!({"pending": true, "interval": next}));
             }
             Some("expired_token") => return Err(err("El código de autorización ha caducado.")),
             Some("access_denied") => return Err(err("Autorización cancelada por el usuario.")),
@@ -1715,6 +1738,78 @@ pub async fn github_sync(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn official_client_id_is_default_and_can_be_overridden() {
+        assert_eq!(resolve_client_id(None), "Iv23lincGUt8C6F0BAJY");
+        assert_eq!(resolve_client_id(Some("")), "Iv23lincGUt8C6F0BAJY");
+        assert_eq!(
+            resolve_client_id(Some("external-client-id")),
+            "external-client-id"
+        );
+        assert!(github_oauth_enabled());
+    }
+
+    #[test]
+    fn slow_down_respects_github_interval_and_adds_five_seconds() {
+        assert_eq!(next_poll_interval(5, None), 10);
+        assert_eq!(next_poll_interval(5, Some(10)), 10);
+        assert_eq!(next_poll_interval(5, Some(7)), 10);
+    }
+
+    #[test]
+    fn refresh_rotates_both_tokens_without_a_client_secret() {
+        let mut credentials = Credentials {
+            access_token: "old-access".into(),
+            refresh_token: Some("old-refresh".into()),
+            expires_at: None,
+            refresh_expires_at: None,
+            login: "octocat".into(),
+            avatar: String::new(),
+        };
+        apply_refresh_response(
+            &mut credentials,
+            OAuthResponse {
+                access_token: Some("new-access".into()),
+                refresh_token: Some("new-refresh".into()),
+                expires_in: Some(28_800),
+                refresh_token_expires_in: Some(15_897_600),
+                interval: None,
+                error: None,
+            },
+        )
+        .unwrap();
+
+        assert_eq!(credentials.access_token, "new-access");
+        assert_eq!(credentials.refresh_token.as_deref(), Some("new-refresh"));
+        assert!(credentials.expires_at.is_some());
+        assert!(credentials.refresh_expires_at.is_some());
+    }
+
+    #[test]
+    fn refresh_requires_rotated_refresh_token() {
+        let mut credentials = Credentials {
+            access_token: "old-access".into(),
+            refresh_token: Some("old-refresh".into()),
+            expires_at: None,
+            refresh_expires_at: None,
+            login: "octocat".into(),
+            avatar: String::new(),
+        };
+        assert!(apply_refresh_response(
+            &mut credentials,
+            OAuthResponse {
+                access_token: Some("new-access".into()),
+                refresh_token: None,
+                expires_in: Some(28_800),
+                refresh_token_expires_in: Some(15_897_600),
+                interval: None,
+                error: None,
+            },
+        )
+        .is_err());
+        assert_eq!(credentials.refresh_token.as_deref(), Some("old-refresh"));
+    }
 
     #[test]
     fn only_github() {
