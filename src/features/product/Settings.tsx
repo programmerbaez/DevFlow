@@ -1,10 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
   Database,
   Download,
-  Eye,
-  EyeOff,
   ExternalLink,
   FolderOpen,
   GitBranch,
@@ -400,8 +398,14 @@ export function GitHub({
   setLogin: (s: string) => void;
 }) {
   const c = useProduct();
-  const [token, setToken] = useState('');
-  const [showToken, setShowToken] = useState(false);
+  const [oauthEnabled, setOauthEnabled] = useState(false);
+  const [device, setDevice] = useState<{ userCode: string; verificationUri: string; expiresIn: number; interval: number } | null>(null);
+  const [remember, setRemember] = useState(true);
+  const [authError, setAuthError] = useState('');
+  const [remaining, setRemaining] = useState(0);
+  const polling = useRef(false);
+  const timer = useRef<number | null>(null);
+  const nextInterval = useRef(5);
   const [repos, setRepos] = useState<Repo[]>([]);
   const [query, setQuery] = useState('');
   const [kind, setKind] = useState('issues');
@@ -415,6 +419,52 @@ export function GitHub({
   const [selectedCommit, setSelectedCommit] = useState<Record<string, unknown> | null>(null);
   const [selectedBranch, setSelectedBranch] = useState(text(c.project ?? { id: '' }, 'selected_branch'));
   const p = c.project;
+
+  useEffect(() => {
+    void api<boolean>('github_oauth_enabled').then(setOauthEnabled);
+    void api<{ login: string } | null>('github_oauth_restore').then((account) => {
+      if (account) setLogin(account.login);
+    }).catch(() => undefined);
+  }, [setLogin]);
+
+  useEffect(() => {
+    if (!device) return;
+    if (remaining <= 0) {
+      polling.current = false;
+      void api('github_oauth_cancel');
+      setDevice(null);
+      setAuthError(c.t('El código de autorización ha caducado.', 'Authorization code expired.'));
+      return;
+    }
+    const timer = window.setInterval(() => setRemaining((n) => Math.max(0, n - 1)), 1000);
+    return () => window.clearInterval(timer);
+  }, [c, device, remaining]);
+
+  useEffect(() => {
+    if (!device || !polling.current) return;
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const status = await api<{ pending?: boolean; login?: string; interval?: number }>('github_oauth_poll', {
+          interval: nextInterval.current,
+          expiresIn: remaining,
+          remember,
+        });
+        if (cancelled) return;
+        if (status.pending) {
+          nextInterval.current = status.interval ?? device.interval;
+          if (timer.current !== null) window.clearTimeout(timer.current);
+          timer.current = window.setTimeout(() => void poll(), (status.interval ?? device.interval) * 1000);
+        } else if (status.login) {
+          setLogin(status.login); setDevice(null); polling.current = false;
+        }
+      } catch (e) {
+        if (!cancelled) { setAuthError(String(e)); setDevice(null); polling.current = false; }
+      }
+    };
+    void poll();
+    return () => { cancelled = true; if (timer.current !== null) window.clearTimeout(timer.current); };
+  }, [device, remember, remaining, setLogin]);
 
   const projectCache = c.data.github_cache.filter((r) => r.project_id === p?.id);
   const repoRecord = c.data.github_repositories.find((r) => r.project_id === p?.id);
@@ -472,49 +522,47 @@ export function GitHub({
               {c.t('Desconectar', 'Disconnect')}
             </button>
           </div>
+        ) : !oauthEnabled ? (
+          <p role="status">{c.t('La autorización oficial de GitHub no está habilitada. Configura el Client ID de la GitHub App al compilar.', 'Official GitHub authorization is not enabled. Configure the GitHub App Client ID at build time.')}</p>
+        ) : device ? (
+          <div role="status" aria-live="polite">
+            <p>{c.t('Introduce este código en GitHub:', 'Enter this code on GitHub:')}</p>
+            <strong style={{ fontSize: 24, letterSpacing: 2 }}>{device.userCode}</strong>
+            <div className="toolbar">
+              <button type="button" onClick={() => void navigator.clipboard.writeText(device.userCode)}>{c.t('Copiar código', 'Copy code')}</button>
+              <button type="button" onClick={() => void api('github_oauth_open_verification', { url: device.verificationUri })}><ExternalLink size={14}/>{c.t('Abrir GitHub', 'Open GitHub')}</button>
+              <span>{Math.floor(remaining / 60)}:{String(remaining % 60).padStart(2, '0')}</span>
+              <button type="button" onClick={() => {
+                polling.current = false;
+                void api('github_oauth_cancel');
+                setDevice(null);
+                setAuthError(c.t('Autorización cancelada.', 'Authorization cancelled.'));
+              }}>{c.t('Cancelar', 'Cancel')}</button>
+            </div>
+            <label><input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />{c.t('Recordar sesión en el almacén seguro del sistema', 'Remember session in the system secure storage')}</label>
+            <p>{c.t('Esperando confirmación…', 'Waiting for confirmation…')}</p>
+            {authError && <p role="alert">{authError}</p>}
+          </div>
         ) : (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              const value = token;
-              setToken('');
+          <div>
+            <button type="button" className="primary" disabled={c.busy} onClick={() => {
+              setAuthError('');
               void c.run(async () => {
-                const r = await api<{ login: string }>('github_connect', { token: value });
-                setLogin(r.login);
-              }, c.t('Cuenta conectada', 'Account connected'));
-            }}
-          >
-            <label>
-              <span>{c.t('Token personal de GitHub (solo sesión en memoria)', 'GitHub personal token (session memory only)')}</span>
-              <div className="toolbar" style={{ margin: 0 }}>
-                <input
-                  type={showToken ? 'text' : 'password'}
-                  value={token}
-                  autoComplete="off"
-                  placeholder="github_pat_..."
-                  onChange={(e) => setToken(e.target.value)}
-                  required
-                  minLength={10}
-                />
-                <button
-                  type="button"
-                  aria-label={showToken ? c.t('Ocultar token', 'Hide token') : c.t('Mostrar token', 'Show token')}
-                  onClick={() => setShowToken((v) => !v)}
-                >
-                  {showToken ? <EyeOff size={15} /> : <Eye size={15} />}
-                </button>
-                <button type="submit" className="primary" disabled={c.busy}>
-                  {c.t('Conectar', 'Connect')}
-                </button>
-              </div>
-            </label>
-          </form>
+                const d = await api<{ userCode: string; verificationUri: string; expiresIn: number; interval: number }>('github_oauth_start');
+                if (!d) throw new Error('Respuesta OAuth vacía.');
+                setDevice(d); setRemaining(d.expiresIn);
+                nextInterval.current = d.interval;
+                polling.current = true;
+              }).catch((e) => setAuthError(String(e)));
+            }}>{c.t('Continuar con GitHub', 'Continue with GitHub')}</button>
+            {authError && <p role="alert">{authError}</p>}
+          </div>
         )}
 
         <p className="muted" style={{ fontSize: 12.5, marginTop: 10 }}>
           {c.t(
-            'Usa un token de alcance limitado y solo lectura para los repositorios elegidos. El token permanece en memoria y nunca se guarda en SQLite. Los repositorios públicos pueden consultarse sin autenticación.',
-            'Use a limited-scope read-only token for selected repositories. The token stays in memory and is never saved in SQLite. Public repositories can be queried without authentication.',
+            'La autorización de cuenta no instala la GitHub App ni concede acceso automático a repositorios. La sesión guardada solo se conserva en Keychain/Credential Manager; los datos locales siguen disponibles sin conexión.',
+            'Account authorization does not install the GitHub App or automatically grant repository access. Remembered sessions are stored only in Keychain/Credential Manager; local data remains available offline.',
           )}
         </p>
       </div>

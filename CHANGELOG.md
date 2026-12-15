@@ -1,5 +1,9 @@
 # Historial de cambios
 
+## Cambios sin publicar
+
+- Sustitución del acceso principal por OAuth Device Flow de GitHub App, con almacenamiento seguro opcional y preservación de caché local. La validación real requiere App configurada y pruebas manuales.
+
 ## 1.0.0 — candidata de código fuente
 
 - Conservación del esquema original y nueva migración de productividad.

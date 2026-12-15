@@ -6,7 +6,7 @@ La candidata no ha recibido una auditoría profesional ni verificación de todas
 
 - Capacidades de Tauri limitadas a la ventana local; sin comandos shell genéricos ni plugins de acceso amplio.
 - Comandos IPC con listas permitidas de entidades/campos; SQL parametrizado, validaciones, claves foráneas y transacciones.
-- GitHub: host API fijo, TLS mediante rustls, sin redirecciones HTTP, token solo en memoria. No se registran cabeceras ni tokens en logs. La implementación de conexión no modifica GitHub.
+- GitHub: Device Flow en Rust, endpoints oficiales HTTPS fijos, TLS mediante rustls y redirecciones deshabilitadas. Tokens nunca se devuelven al frontend ni se guardan en SQLite/logs; la persistencia opcional utiliza Keychain/Credential Manager. La sincronización de repositorios no realiza escrituras.
 - Markdown sin HTML crudo ni imágenes remotas activas; los enlaces se muestran como texto. Las operaciones de apertura externa usan programas del sistema y rutas generadas por la app o URL GitHub validada, sin intérprete shell.
 - Copia preventiva antes de restaurar, comprobación de integridad, claves foráneas y estructura exacta. Importación JSON con límite, remapeo y transacción.
 

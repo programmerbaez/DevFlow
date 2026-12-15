@@ -7,23 +7,253 @@ use crate::{
 use reqwest::blocking::Client;
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
-use std::{io::Read, sync::Mutex, time::Duration};
+use std::{
+    io::Read,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
+    time::{Duration, Instant},
+};
+
+const CLIENT_ID: &str = match option_env!("DEVFLOW_GITHUB_CLIENT_ID") {
+    Some(value) => value,
+    None => "",
+};
+const OAUTH_KEY: &str = "github.oauth.session";
+const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
+
+#[derive(Clone)]
+struct Credentials {
+    access_token: String,
+    refresh_token: Option<String>,
+    expires_at: Option<Instant>,
+    refresh_expires_at: Option<Instant>,
+    login: String,
+    avatar: String,
+}
 
 #[derive(Default)]
-pub struct Session(Mutex<Option<String>>);
+pub struct Session {
+    credentials: Mutex<Option<Credentials>>,
+    remember: Mutex<bool>,
+    device: Mutex<Option<Arc<AtomicBool>>>,
+    device_code: Mutex<Option<String>>,
+    device_expires_at: Mutex<Option<Instant>>,
+    polling: AtomicBool,
+}
 
 impl Session {
-    fn token(&self) -> AppResult<Option<String>> {
-        Ok(self
-            .0
+    fn credentials(&self) -> AppResult<Option<Credentials>> {
+        let value = self
+            .credentials
             .lock()
             .map_err(|_| err("Sesión no disponible."))?
-            .clone())
+            .clone();
+        if let Some(c) = value {
+            return Ok(Some(c));
+        }
+        Ok(None)
     }
     fn set(&self, token: Option<String>) -> AppResult<()> {
-        *self.0.lock().map_err(|_| err("Sesión no disponible."))? = token;
+        let mut guard = self
+            .credentials
+            .lock()
+            .map_err(|_| err("Sesión no disponible."))?;
+        *guard = token.map(|access_token| Credentials {
+            access_token,
+            refresh_token: None,
+            expires_at: None,
+            refresh_expires_at: None,
+            login: String::new(),
+            avatar: String::new(),
+        });
         Ok(())
     }
+
+    fn token(&self) -> AppResult<Option<String>> {
+        if let Some(mut c) = self.credentials()? {
+            if c.expires_at
+                .is_some_and(|t| t <= Instant::now() + Duration::from_secs(60))
+            {
+                refresh_credentials(&mut c)?;
+                let remember = *self
+                    .remember
+                    .lock()
+                    .map_err(|_| err("Sesión no disponible."))?;
+                self.save(c.clone(), remember)?;
+            }
+            return Ok(Some(c.access_token));
+        }
+        if let Ok(entry) = keyring::Entry::new("com.andresbaez.devflow", OAUTH_KEY) {
+            if let Ok(value) = entry.get_password() {
+                if let Ok(saved) = serde_json::from_str::<StoredCredentials>(&value) {
+                    if saved.expires_in.map_or(true, |s| s > 0) {
+                        let mut creds = Credentials {
+                            access_token: saved.access_token,
+                            refresh_token: saved.refresh_token,
+                            expires_at: saved
+                                .expires_in
+                                .map(|s| Instant::now() + Duration::from_secs(s)),
+                            refresh_expires_at: saved
+                                .refresh_expires_in
+                                .map(|s| Instant::now() + Duration::from_secs(s)),
+                            login: saved.login,
+                            avatar: saved.avatar,
+                        };
+                        if creds
+                            .expires_at
+                            .is_some_and(|t| t <= Instant::now() + Duration::from_secs(60))
+                        {
+                            refresh_credentials(&mut creds)?;
+                            if let Ok(entry) =
+                                keyring::Entry::new("com.andresbaez.devflow", OAUTH_KEY)
+                            {
+                                let encoded =
+                                    serde_json::to_string(&StoredCredentials::from(&creds))
+                                        .map_err(|_| err("No se pudo guardar la sesión."))?;
+                                entry
+                                    .set_password(&encoded)
+                                    .map_err(|_| err("No se pudo guardar la sesión."))?;
+                            }
+                        }
+                        let token = creds.access_token.clone();
+                        *self
+                            .credentials
+                            .lock()
+                            .map_err(|_| err("Sesión no disponible."))? = Some(creds);
+                        return Ok(Some(token));
+                    }
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    fn save(&self, c: Credentials, remember: bool) -> AppResult<()> {
+        if remember {
+            if let Ok(entry) = keyring::Entry::new("com.andresbaez.devflow", OAUTH_KEY) {
+                let serialized = serde_json::to_string(&StoredCredentials::from(&c))
+                    .map_err(|_| err("No se pudo preparar la sesión segura."))?;
+                entry
+                    .set_password(&serialized)
+                    .map_err(|_| err("No se pudo guardar la sesión en el almacén seguro."))?;
+                *self
+                    .remember
+                    .lock()
+                    .map_err(|_| err("Sesión no disponible."))? = true;
+            } else {
+                return Err(err("No se pudo acceder al almacén seguro."));
+            }
+        } else {
+            if let Ok(entry) = keyring::Entry::new("com.andresbaez.devflow", OAUTH_KEY) {
+                let _ = entry.delete_credential();
+            }
+            *self
+                .remember
+                .lock()
+                .map_err(|_| err("Sesión no disponible."))? = false;
+        }
+        *self
+            .credentials
+            .lock()
+            .map_err(|_| err("Sesión no disponible."))? = Some(c);
+        Ok(())
+    }
+}
+
+fn refresh_credentials(c: &mut Credentials) -> AppResult<()> {
+    let Some(refresh) = c.refresh_token.as_deref() else {
+        return Err(err("La sesión expiró; vuelve a autorizar GitHub."));
+    };
+    if c.refresh_expires_at.is_some_and(|t| t <= Instant::now()) {
+        return Err(err("La sesión expiró; vuelve a autorizar GitHub."));
+    }
+    let response = oauth_client()?
+        .post("https://github.com/login/oauth/access_token")
+        .header("Accept", "application/json")
+        .form(&[
+            ("client_id", CLIENT_ID),
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh),
+        ])
+        .send()
+        .map_err(|_| err("No se pudo renovar la sesión."))?;
+    if !response.status().is_success() {
+        return Err(err("No se pudo renovar la sesión."));
+    }
+    let value: OAuthResponse = response
+        .json()
+        .map_err(|_| err("Respuesta de renovación inesperada."))?;
+    let access = value
+        .access_token
+        .ok_or_else(|| err("La sesión expiró; vuelve a autorizar GitHub."))?;
+    c.access_token = access;
+    c.refresh_token = value.refresh_token.or_else(|| c.refresh_token.take());
+    c.expires_at = value
+        .expires_in
+        .map(|s| Instant::now() + Duration::from_secs(s));
+    c.refresh_expires_at = value
+        .refresh_token_expires_in
+        .map(|s| Instant::now() + Duration::from_secs(s))
+        .or(c.refresh_expires_at);
+    Ok(())
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct StoredCredentials {
+    access_token: String,
+    refresh_token: Option<String>,
+    expires_in: Option<u64>,
+    refresh_expires_in: Option<u64>,
+    login: String,
+    avatar: String,
+}
+
+impl From<&Credentials> for StoredCredentials {
+    fn from(c: &Credentials) -> Self {
+        let now = Instant::now();
+        Self {
+            access_token: c.access_token.clone(),
+            refresh_token: c.refresh_token.clone(),
+            expires_in: c
+                .expires_at
+                .map(|t| t.saturating_duration_since(now).as_secs()),
+            refresh_expires_in: c
+                .refresh_expires_at
+                .map(|t| t.saturating_duration_since(now).as_secs()),
+            login: c.login.clone(),
+            avatar: c.avatar.clone(),
+        }
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct OAuthResponse {
+    access_token: Option<String>,
+    refresh_token: Option<String>,
+    expires_in: Option<u64>,
+    refresh_token_expires_in: Option<u64>,
+    error: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct DeviceCodeResponse {
+    device_code: String,
+    user_code: String,
+    verification_uri: String,
+    expires_in: u64,
+    interval: u64,
+}
+
+fn oauth_client() -> AppResult<Client> {
+    Client::builder()
+        .timeout(Duration::from_secs(10))
+        .connect_timeout(Duration::from_secs(5))
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent("DevFlow/1.0")
+        .build()
+        .map_err(|_| err("No se pudo preparar la conexión."))
 }
 
 fn err(message: &str) -> AppError {
@@ -64,7 +294,11 @@ pub fn parse_commit_url(input: &str) -> AppResult<(String, String, String)> {
     let rest = s
         .strip_prefix("https://github.com/")
         .ok_or_else(|| err("Usa una URL válida de commit en https://github.com/.../commit/..."))?;
-    let rest = rest.split(['?', '#']).next().unwrap_or(rest).trim_end_matches('/');
+    let rest = rest
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(rest)
+        .trim_end_matches('/');
     let mut parts = rest.split('/');
     let owner = parts.next().unwrap_or("");
     let repo = parts.next().unwrap_or("");
@@ -166,7 +400,9 @@ fn get(client: &Client, path: &str, token: Option<&str>) -> AppResult<Value> {
         .ok_or_else(|| err("Respuesta vacía inesperada."))
 }
 
-async fn background<T: Send + 'static>(f: impl FnOnce() -> AppResult<T> + Send + 'static) -> AppResult<T> {
+async fn background<T: Send + 'static>(
+    f: impl FnOnce() -> AppResult<T> + Send + 'static,
+) -> AppResult<T> {
     tauri::async_runtime::spawn_blocking(f)
         .await
         .map_err(|_| err("La operación se interrumpió."))?
@@ -247,15 +483,34 @@ pub fn upsert_commit_row(
     Ok(persisted_id)
 }
 
-fn parse_commit_value(v: &Value, repo_full_name: &str, branch: &str, include_files: bool) -> Option<CommitRecord> {
+fn parse_commit_value(
+    v: &Value,
+    repo_full_name: &str,
+    branch: &str,
+    include_files: bool,
+) -> Option<CommitRecord> {
     let sha = v["sha"].as_str()?.trim().to_ascii_lowercase();
     if sha.len() < 7 {
         return None;
     }
-    let full_msg = v["commit"]["message"].as_str().unwrap_or("Commit").to_owned();
+    let full_msg = v["commit"]["message"]
+        .as_str()
+        .unwrap_or("Commit")
+        .to_owned();
     let mut lines = full_msg.lines();
-    let subject = lines.next().unwrap_or("Commit").chars().take(240).collect::<String>();
-    let rest = lines.collect::<Vec<_>>().join("\n").trim().chars().take(50_000).collect::<String>();
+    let subject = lines
+        .next()
+        .unwrap_or("Commit")
+        .chars()
+        .take(240)
+        .collect::<String>();
+    let rest = lines
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .chars()
+        .take(50_000)
+        .collect::<String>();
     let author_name = v["commit"]["author"]["name"]
         .as_str()
         .unwrap_or("")
@@ -368,7 +623,347 @@ pub async fn github_connect(session: tauri::State<'_, Session>, token: String) -
 }
 
 #[tauri::command]
+pub fn github_oauth_enabled() -> bool {
+    !CLIENT_ID.trim().is_empty()
+}
+
+#[tauri::command]
+pub fn github_oauth_open_verification(url: String) -> AppResult<()> {
+    if url != "https://github.com/login/device" {
+        return Err(err("URL de verificación no autorizada."));
+    }
+    open::that_detached(url).map_err(|_| err("No se pudo abrir el navegador predeterminado."))
+}
+
+#[tauri::command]
+pub async fn github_oauth_start(session: tauri::State<'_, Session>) -> AppResult<Value> {
+    if CLIENT_ID.trim().is_empty() {
+        return Err(err(
+            "OAuth no está habilitado. Configura el Client ID oficial al compilar.",
+        ));
+    }
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let mut active = session
+            .device
+            .lock()
+            .map_err(|_| err("Sesión no disponible."))?;
+        if active
+            .as_ref()
+            .is_some_and(|current| !current.load(Ordering::SeqCst))
+        {
+            return Err(err("Ya hay una autorización en curso."));
+        }
+        *active = Some(cancel.clone());
+    }
+    let request = background(move || {
+        let c = oauth_client()?;
+        let response = c
+            .post("https://github.com/login/device/code")
+            .header("Accept", "application/json")
+            .form(&[("client_id", CLIENT_ID), ("scope", "offline_access")])
+            .send()
+            .map_err(|_| err("No se pudo contactar a GitHub."))?;
+        if !response.status().is_success() {
+            return Err(err("GitHub rechazó la solicitud de autorización."));
+        }
+        let code: DeviceCodeResponse = response
+            .json()
+            .map_err(|_| err("Respuesta de autorización inesperada."))?;
+        if code.device_code.is_empty()
+            || code.user_code.is_empty()
+            || code.verification_uri != "https://github.com/login/device"
+            || code.expires_in == 0
+        {
+            return Err(err("Respuesta de autorización no válida."));
+        }
+        Ok((
+            code.device_code,
+            code.user_code,
+            code.verification_uri,
+            code.expires_in,
+            code.interval.max(5),
+        ))
+    })
+    .await;
+    let (code, user_code, verification_uri, expires_in, interval) = match request {
+        Ok(v) => v,
+        Err(e) => {
+            cancel_oauth(&session)?;
+            return Err(e);
+        }
+    };
+    let active = session
+        .device
+        .lock()
+        .map_err(|_| err("Sesión no disponible."))?;
+    if cancel.load(Ordering::SeqCst)
+        || !active
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, &cancel))
+    {
+        return Err(err("Autorización cancelada."));
+    }
+    *session
+        .device_code
+        .lock()
+        .map_err(|_| err("Sesión no disponible."))? = Some(code);
+    *session
+        .device_expires_at
+        .lock()
+        .map_err(|_| err("Sesión no disponible."))? =
+        Some(Instant::now() + Duration::from_secs(expires_in));
+    drop(active);
+    Ok(
+        json!({"userCode": user_code, "verificationUri": verification_uri, "expiresIn": expires_in, "interval": interval}),
+    )
+}
+
+#[tauri::command]
+pub async fn github_oauth_poll(
+    session: tauri::State<'_, Session>,
+    interval: u64,
+    expires_in: u64,
+    remember: bool,
+) -> AppResult<Value> {
+    if CLIENT_ID.trim().is_empty() {
+        return Err(err("OAuth no está habilitado."));
+    }
+    if interval > 120 || expires_in > 1800 {
+        return Err(err("Solicitud OAuth no válida."));
+    }
+    if session.polling.swap(true, Ordering::SeqCst) {
+        return Err(err("Autorización en curso."));
+    }
+    struct PollGuard<'a>(&'a AtomicBool);
+    impl Drop for PollGuard<'_> {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::SeqCst);
+        }
+    }
+    let _poll_guard = PollGuard(&session.polling);
+    let deadline = session
+        .device_expires_at
+        .lock()
+        .map_err(|_| err("Sesión no disponible."))?
+        .ok_or_else(|| err("No hay autorización activa."))?;
+    if Instant::now() >= deadline {
+        cancel_oauth(&session)?;
+        return Err(err("El código de autorización ha caducado."));
+    }
+    if expires_in == 0 {
+        cancel_oauth(&session)?;
+        return Err(err("El código de autorización ha caducado."));
+    }
+    let device_code = session
+        .device_code
+        .lock()
+        .map_err(|_| err("Sesión no disponible."))?
+        .clone()
+        .ok_or_else(|| err("No hay autorización activa."))?;
+    let cancel = session
+        .device
+        .lock()
+        .map_err(|_| err("Sesión no disponible."))?
+        .clone()
+        .ok_or_else(|| err("No hay autorización activa."))?;
+    let commit = Arc::new(Mutex::new(None::<Credentials>));
+    let commit_bg = commit.clone();
+    let cancel_check = cancel.clone();
+    let cancel_after = cancel.clone();
+    let result = background(move || {
+        let c = oauth_client()?;
+        if cancel_check.load(Ordering::SeqCst) {
+            return Err(err("Autorización cancelada."));
+        }
+        let response = c
+            .post("https://github.com/login/oauth/access_token")
+            .header("Accept", "application/json")
+            .form(&[
+                ("client_id", CLIENT_ID),
+                ("device_code", device_code.as_str()),
+                ("grant_type", DEVICE_GRANT),
+            ])
+            .send()
+            .map_err(|_| err("Error de conexión con GitHub; vuelve a intentarlo."))?;
+        if !response.status().is_success() {
+            return Err(err("GitHub devolvió un error HTTP."));
+        }
+        let auth: OAuthResponse = response
+            .json()
+            .map_err(|_| err("Respuesta OAuth inesperada."))?;
+        if let Some(token) = auth.access_token {
+            let user = get(&c, "/user", Some(&token))?;
+            if cancel_check.load(Ordering::SeqCst) {
+                return Err(err("Autorización cancelada."));
+            }
+            let creds = Credentials {
+                access_token: token,
+                refresh_token: auth.refresh_token,
+                expires_at: auth
+                    .expires_in
+                    .map(|s| Instant::now() + Duration::from_secs(s)),
+                refresh_expires_at: auth
+                    .refresh_token_expires_in
+                    .map(|s| Instant::now() + Duration::from_secs(s)),
+                login: string(&user, "login"),
+                avatar: string(&user, "avatar_url"),
+            };
+            let profile = json!({"login": creds.login, "avatar": creds.avatar});
+            if cancel_check.load(Ordering::SeqCst) {
+                return Err(err("Autorización cancelada."));
+            }
+            *commit_bg.lock().map_err(|_| err("Sesión no disponible."))? = Some(creds);
+            return Ok(profile);
+        }
+        match auth.error.as_deref() {
+            Some("authorization_pending") => return Ok(json!({"pending": true})),
+            Some("slow_down") => {
+                return Ok(json!({"pending": true, "interval": interval.saturating_add(5)}));
+            }
+            Some("expired_token") => return Err(err("El código de autorización ha caducado.")),
+            Some("access_denied") => return Err(err("Autorización cancelada por el usuario.")),
+            Some("device_flow_disabled") => {
+                return Err(err("Device Flow no está habilitado en la GitHub App."))
+            }
+            _ => return Err(err("GitHub devolvió una respuesta OAuth inesperada.")),
+        }
+    })
+    .await?;
+    if result.get("pending").and_then(Value::as_bool) == Some(true) {
+        return Ok(result);
+    }
+    let active = session
+        .device
+        .lock()
+        .map_err(|_| err("Sesión no disponible."))?;
+    if cancel_after.load(Ordering::SeqCst)
+        || !active
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, &cancel_after))
+    {
+        return Err(err("Autorización cancelada."));
+    }
+    if Instant::now() >= deadline {
+        drop(active);
+        cancel_oauth(&session)?;
+        return Err(err("El código de autorización ha caducado."));
+    }
+    if let Some(credentials) = commit
+        .lock()
+        .map_err(|_| err("Sesión no disponible."))?
+        .take()
+    {
+        session.save(credentials, remember)?;
+    }
+    drop(active);
+    if let Ok(mut active) = session.device.lock() {
+        *active = None;
+    }
+    if let Ok(mut code) = session.device_code.lock() {
+        *code = None;
+    }
+    if let Ok(mut expires) = session.device_expires_at.lock() {
+        *expires = None;
+    }
+    Ok(result)
+}
+
+#[tauri::command]
+pub fn github_oauth_cancel(session: tauri::State<'_, Session>) -> AppResult<()> {
+    cancel_oauth(&session)
+}
+
+fn cancel_oauth(session: &Session) -> AppResult<()> {
+    if let Some(cancel) = session
+        .device
+        .lock()
+        .map_err(|_| err("Sesión no disponible."))?
+        .as_ref()
+    {
+        cancel.store(true, Ordering::SeqCst);
+    }
+    if let Ok(mut code) = session.device_code.lock() {
+        *code = None;
+    }
+    if let Ok(mut expires) = session.device_expires_at.lock() {
+        *expires = None;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn github_oauth_restore(session: tauri::State<'_, Session>) -> AppResult<Value> {
+    let stored = background(|| {
+        let entry = keyring::Entry::new("com.andresbaez.devflow", OAUTH_KEY)
+            .map_err(|_| err("No se pudo acceder al almacén seguro."))?;
+        let value = match entry.get_password() {
+            Ok(value) => value,
+            Err(_) => return Ok(None),
+        };
+        let saved = serde_json::from_str::<StoredCredentials>(&value)
+            .map_err(|_| err("La sesión guardada no es válida."))?;
+        Ok(Some((entry, saved)))
+    })
+    .await?;
+    let Some((entry, saved)) = stored else {
+        return Ok(Value::Null);
+    };
+    let mut credentials = Credentials {
+        access_token: saved.access_token,
+        refresh_token: saved.refresh_token,
+        expires_at: saved
+            .expires_in
+            .map(|s| Instant::now() + Duration::from_secs(s)),
+        refresh_expires_at: saved
+            .refresh_expires_in
+            .map(|s| Instant::now() + Duration::from_secs(s)),
+        login: saved.login,
+        avatar: saved.avatar,
+    };
+    if credentials
+        .expires_at
+        .is_some_and(|t| t <= Instant::now() + Duration::from_secs(60))
+    {
+        refresh_credentials(&mut credentials)?;
+    }
+    let token = credentials.access_token.clone();
+    let user = background(move || get(&client()?, "/user", Some(&token))).await?;
+    if credentials.login.is_empty() {
+        credentials.login = string(&user, "login");
+    }
+    if credentials.avatar.is_empty() {
+        credentials.avatar = string(&user, "avatar_url");
+    }
+    let encoded = serde_json::to_string(&StoredCredentials::from(&credentials))
+        .map_err(|_| err("No se pudo preparar la sesión segura."))?;
+    background(move || {
+        entry
+            .set_password(&encoded)
+            .map_err(|_| err("No se pudo guardar la sesión."))
+    })
+    .await?;
+    *session
+        .credentials
+        .lock()
+        .map_err(|_| err("Sesión no disponible."))? = Some(credentials.clone());
+    *session
+        .remember
+        .lock()
+        .map_err(|_| err("Sesión no disponible."))? = true;
+    Ok(json!({"login": credentials.login, "avatar": credentials.avatar}))
+}
+
+#[tauri::command]
 pub fn github_disconnect(session: tauri::State<'_, Session>) -> AppResult<()> {
+    cancel_oauth(&session)?;
+    if let Ok(entry) = keyring::Entry::new("com.andresbaez.devflow", OAUTH_KEY) {
+        let _ = entry.delete_credential();
+    }
+    *session
+        .remember
+        .lock()
+        .map_err(|_| err("Sesión no disponible."))? = false;
     session.set(None)
 }
 
@@ -386,9 +981,7 @@ pub async fn github_repos(session: tauri::State<'_, Session>) -> AppResult<Value
                 &format!("/user/repos?per_page=100&page={page}&sort=updated"),
                 Some(&token),
             )?;
-            let list = v
-                .as_array()
-                .ok_or_else(|| err("Respuesta inesperada."))?;
+            let list = v.as_array().ok_or_else(|| err("Respuesta inesperada."))?;
             for r in list {
                 all.push(json!({
                     "name": r["full_name"],
@@ -422,9 +1015,15 @@ pub async fn github_link_repo(
                 "UPDATE projects SET repository_url=NULL, selected_branch=NULL WHERE id=?1",
                 [&project],
             )?;
-            tx.execute("DELETE FROM github_repositories WHERE project_id=?1", [&project])?;
+            tx.execute(
+                "DELETE FROM github_repositories WHERE project_id=?1",
+                [&project],
+            )?;
             tx.execute("DELETE FROM github_cache WHERE project_id=?1", [&project])?;
-            tx.execute("DELETE FROM github_sync_state WHERE project_id=?1", [&project])?;
+            tx.execute(
+                "DELETE FROM github_sync_state WHERE project_id=?1",
+                [&project],
+            )?;
             tx.commit()?;
             Ok(())
         })?;
@@ -460,7 +1059,14 @@ pub async fn github_link_repo(
         Err(e) => {
             let full = format!("{owner}/{name}");
             let html = format!("https://github.com/{full}");
-            (full, html, String::new(), false, "main".to_owned(), Some(e.message))
+            (
+                full,
+                html,
+                String::new(),
+                false,
+                "main".to_owned(),
+                Some(e.message),
+            )
         }
     };
 
@@ -553,36 +1159,38 @@ pub async fn github_sync_project_repo(
     let page = page.unwrap_or(1).clamp(1, 50);
     let force = force.unwrap_or(false);
 
-    let (repo_url, stored_branch, meta_etag, branches_etag, commits_etag) = db.with_connection(|c| {
-        let (repo_opt, sel_branch): (Option<String>, Option<String>) = c.query_row(
-            "SELECT repository_url,selected_branch FROM projects WHERE id=?1",
-            [&project],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
-        let repo_url = repo_opt.ok_or_else(|| err("El proyecto no tiene un repositorio vinculado."))?;
-        let active_branch = branch
-            .clone()
-            .or(sel_branch)
-            .unwrap_or_else(|| "main".to_owned());
-        let get_etag = |key: &str| -> Option<String> {
-            if force {
-                return None;
-            }
-            c.query_row(
-                "SELECT etag FROM github_sync_state WHERE project_id=?1 AND resource_key=?2",
-                params![project, key],
-                |r| r.get::<_, Option<String>>(0),
-            )
-            .optional()
-            .ok()
-            .flatten()
-            .flatten()
-        };
-        let m_etag = get_etag("repo_meta");
-        let b_etag = get_etag("branches");
-        let c_etag = get_etag(&format!("commits:{active_branch}:page:{page}"));
-        Ok((repo_url, active_branch, m_etag, b_etag, c_etag))
-    })?;
+    let (repo_url, stored_branch, meta_etag, branches_etag, commits_etag) =
+        db.with_connection(|c| {
+            let (repo_opt, sel_branch): (Option<String>, Option<String>) = c.query_row(
+                "SELECT repository_url,selected_branch FROM projects WHERE id=?1",
+                [&project],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            let repo_url =
+                repo_opt.ok_or_else(|| err("El proyecto no tiene un repositorio vinculado."))?;
+            let active_branch = branch
+                .clone()
+                .or(sel_branch)
+                .unwrap_or_else(|| "main".to_owned());
+            let get_etag = |key: &str| -> Option<String> {
+                if force {
+                    return None;
+                }
+                c.query_row(
+                    "SELECT etag FROM github_sync_state WHERE project_id=?1 AND resource_key=?2",
+                    params![project, key],
+                    |r| r.get::<_, Option<String>>(0),
+                )
+                .optional()
+                .ok()
+                .flatten()
+                .flatten()
+            };
+            let m_etag = get_etag("repo_meta");
+            let b_etag = get_etag("branches");
+            let c_etag = get_etag(&format!("commits:{active_branch}:page:{page}"));
+            Ok((repo_url, active_branch, m_etag, b_etag, c_etag))
+        })?;
 
     let (owner, name) = parse_repo(&repo_url)?;
     let token = session.token()?;
@@ -613,12 +1221,8 @@ pub async fn github_sync_project_repo(
             "{root}/commits?sha={}&per_page=30&page={page}",
             resolved_branch.replace(' ', "%20")
         );
-        let commits_res = get_conditional(
-            &c,
-            &commits_path,
-            token.as_deref(),
-            commits_etag.as_deref(),
-        )?;
+        let commits_res =
+            get_conditional(&c, &commits_path, token.as_deref(), commits_etag.as_deref())?;
 
         Ok((
             owner,
@@ -883,7 +1487,8 @@ pub async fn github_import_commit_url(
             [&project],
             |r| r.get(0),
         )?;
-        let raw = repo_opt.ok_or_else(|| err("Vincula primero un repositorio de GitHub a este proyecto."))?;
+        let raw = repo_opt
+            .ok_or_else(|| err("Vincula primero un repositorio de GitHub a este proyecto."))?;
         let (lo, ln) = parse_repo(&raw)?;
         Ok(format!("{lo}/{ln}").to_ascii_lowercase())
     })?;
@@ -946,7 +1551,10 @@ fn normalize(kind: &str, v: &Value, repo: &str) -> Option<Item> {
         return None;
     }
     let title = match kind {
-        "commits" => v["commit"]["message"].as_str().unwrap_or("Commit").to_owned(),
+        "commits" => v["commit"]["message"]
+            .as_str()
+            .unwrap_or("Commit")
+            .to_owned(),
         "branches" => string(v, "name"),
         "releases" => {
             let name = string(v, "name");
@@ -1000,7 +1608,11 @@ pub async fn github_sync(
     })?;
     let (owner, name) = parse_repo(&repo)?;
     let token = session.token()?;
-    let repo_key = format!("{}/{}", owner.to_ascii_lowercase(), name.to_ascii_lowercase());
+    let repo_key = format!(
+        "{}/{}",
+        owner.to_ascii_lowercase(),
+        name.to_ascii_lowercase()
+    );
     let (items, partial, warnings) = background(move || {
         let c = client()?;
         let mut items = Vec::new();
@@ -1123,8 +1735,13 @@ mod tests {
     #[test]
     fn validates_commit_urls() {
         assert_eq!(
-            parse_commit_url("https://github.com/programmerbaez/AegisLab/commit/1234567890abcdef").unwrap(),
-            ("programmerbaez".into(), "AegisLab".into(), "1234567890abcdef".into())
+            parse_commit_url("https://github.com/programmerbaez/AegisLab/commit/1234567890abcdef")
+                .unwrap(),
+            (
+                "programmerbaez".into(),
+                "AegisLab".into(),
+                "1234567890abcdef".into()
+            )
         );
         assert!(parse_commit_url("https://gitlab.com/a/b/commit/1234567").is_err());
         assert!(parse_commit_url("https://github.com/a/b/commit/xyz").is_err());
@@ -1142,14 +1759,16 @@ pub async fn github_project(
     let owner = owner.trim().to_owned();
     if owner.is_empty()
         || owner.len() > 100
-        || !owner.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        || !owner
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
         || number < 1
     {
         return Err(err("Propietario o número de proyecto inválido."));
     }
-    let token = session
-        .token()?
-        .ok_or_else(|| err("GitHub Projects requiere una sesión con permisos de lectura de proyectos."))?;
+    let token = session.token()?.ok_or_else(|| {
+        err("GitHub Projects requiere una sesión con permisos de lectura de proyectos.")
+    })?;
     background(move || {
         let client = client()?;
         let kind = if organization { "organization" } else { "user" };

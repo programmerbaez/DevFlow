@@ -1,33 +1,25 @@
-# GitHub — integración de la candidata
+# Integración con GitHub
 
-## Diseño
+## Autorización y acceso
 
-REST API de lectura (`https://api.github.com`) para `/user`, `/user/repos` y datos de `/repos/{owner}/{repo}`. La sesión usa un token personal proporcionado por el usuario, no OAuth incrustado. Los repositorios públicos pueden consultarse anónimamente. Rust valida los segmentos de repositorio, utiliza TLS y deshabilita redirecciones. El token no sale del cliente excepto como cabecera de autorización enviada al API.
+La aplicación implementa OAuth Device Flow para una GitHub App. **Continuar con GitHub** solicita un código y abre `https://github.com/login/device`; el usuario completa la autorización en GitHub mientras DevFlow consulta el resultado. El flujo requiere Device Flow habilitado en la App y `DEVFLOW_GITHUB_CLIENT_ID` en la compilación. También existe conexión mediante token introducido por el usuario.
 
-Cada consulta lee hasta tres páginas de 100 registros por categoría; `github_repos` lee hasta cinco. El comando retorna advertencias por categoría y señala truncamiento. Una categoría que falla no elimina la caché existente. Cambiar el repositorio limpia la caché del proyecto. La consulta es manual y completa dentro del límite, no una sincronización incremental.
+Autorizar la cuenta no instala la GitHub App ni concede acceso por sí solo a todos los repositorios privados. La instalación en una cuenta u organización y la selección de repositorios son pasos distintos; los permisos de instalación determinan qué recursos puede consultar la App. Repositorios públicos pueden consultarse sin autenticar. Para privados se necesita acceso autorizado a esos repositorios. Projects v2 puede requerir permisos de Projects y aprobación de la organización. Mantén permisos mínimos y de solo lectura.
 
-Issues excluye elementos que en REST representen pull requests. La caché almacena título, estado, URL, cuerpo e identificador remoto compuesto. La importación local es idempotente por proyecto/identificador. La actualización explícita reemplaza título y descripción, y ajusta el cierre/reapertura; conserva etiquetas, estimación, responsable, ciclo e hito. Las reglas locales pueden modificar la prioridad. No se escribe en GitHub.
+El Device Flow solicita `offline_access` para credenciales renovables. La sesión no se devuelve al frontend ni se guarda en SQLite o logs. Al elegir recordar sesión, Rust guarda las credenciales en el almacén del sistema (Keychain en macOS, Credential Manager en Windows); si no se recuerda, quedan en memoria. Los tokens se envían como autorización únicamente a endpoints HTTPS de GitHub. La renovación usa el refresh token y el Client ID compilado. Desconectar elimina credenciales locales; no revoca la autorización en GitHub.
 
-GitHub Projects v2 usa GraphQL con variables, propietario usuario/organización, número y paginación de hasta 300 elementos. Agrupa por el campo `Status` cuando existe. No guarda el tablero remoto ni lo modifica.
+## Datos, sincronización y caché
 
-## Commits de proyecto
+La integración es de lectura remota y se activa por acciones del usuario. REST consulta perfil, repositorios y recursos; Projects v2 usa GraphQL. REST conserva hasta tres páginas de 100 elementos por categoría y cinco para repositorios; Projects consulta hasta 300 elementos. La sesión enumera hasta 500 repositorios. La paginación es acotada, no una sincronización incremental.
 
-Cada proyecto mantiene commits en caché SQLite por proyecto, SHA completo y repositorio. El panel del tablero permite sincronizar manualmente, consultar ramas disponibles en caché, buscar por mensaje/SHA/autor, filtrar por autor/fecha y mostrar vínculos existentes. La pestaña contextual `Commits` reutiliza el historial cacheado. El panel recuerda abierto/cerrado y ancho mediante ajustes locales por proyecto. Si no hay conexión, las entradas cacheadas continúan disponibles; la sincronización automática periódica está desactivada.
+Issues, pull requests, commits, ramas, releases, milestones, ejecuciones de Actions y datos de Projects se mantienen en caché SQLite según las funciones disponibles. Los issues importados se convierten en tareas locales; una actualización explícita puede actualizar título, descripción y estado, preservando otros campos locales. Los commits pueden vincularse o desvincularse localmente. No hay push ni escrituras remotas.
 
-Arrastrar un commit a una tarjeta solo crea una asociación documental en SQLite. `link_task_commit` valida el ámbito del proyecto y la unicidad; desvincular elimina únicamente la relación local. La sincronización no modifica el repositorio y no cambia el estado de las tarjetas. El detalle remoto se solicita bajo demanda.
+La sincronización es manual. Si falla una categoría, se conserva su caché anterior; cambiar el repositorio vinculado puede limpiar la caché asociada. Los datos cacheados siguen disponibles offline, pero no se garantiza que estén actualizados hasta completar una sincronización. La caché persiste al desconectar.
 
-Las operaciones de sincronización usan el repositorio/rama seleccionados y paginación manual. El panel muestra la fecha de última sincronización guardada por el repositorio; no afirma que la caché esté actualizada hasta completar una sincronización.
+## Seguridad y verificación
 
-## Permisos
+Rust valida valores del repositorio, usa TLS y deshabilita redirecciones. No hay webhooks, sincronización periódica, escrituras remotas ni resolución bidireccional de conflictos. La autorización de cuenta y el acceso de una instalación son conceptos independientes.
 
-Utilizar token de mínimo privilegio y solo lectura para los repositorios y recursos seleccionados. La consulta de repositorios privados requiere permisos de esos repositorios. Actions y Projects pueden requerir permisos específicos y aprobación de una organización. No utilizar un token de escritura para el alcance actual. Las políticas de GitHub pueden variar.
+Referencias: https://docs.github.com/en/rest · https://docs.github.com/en/graphql/reference/projects · https://docs.github.com/en/apps/creating-github-apps
 
-Referencias oficiales:
-- https://docs.github.com/en/rest
-- https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens
-- https://docs.github.com/en/issues/planning-and-tracking-with-projects/automating-your-project/using-the-api-to-manage-projects
-- https://docs.github.com/en/graphql/reference/projects
-
-## Verificación pendiente
-
-No se ha validado la interacción de la UI en una ejecución nativa ni se ha probado aquí con credenciales reales. En equipo destino, probar con repositorios de prueba: conexión/desconexión, 401/403/404/429, privados, paginación, cambio de repositorio/rama, fallo parcial, offline, asociación commit-tarjeta, duplicados y unlink. Verificar que no se envían escrituras ni tokens a otros hosts.
+La conexión real con una GitHub App registrada y el almacén nativo de credenciales no se han verificado en cada plataforma destino. Véase `docs/GITHUB_OAUTH_SETUP.md`.

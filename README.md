@@ -92,8 +92,8 @@ Los paquetes no están firmados/notarizados en esta entrega. Para una distribuci
 
 1. Crea o selecciona un proyecto local.
 2. En Integraciones, introduce `owner/repository`, una URL HTTPS de GitHub o una URL SSH válida.
-3. Para consultar repositorios privados, crea un token personal de GitHub con los mínimos permisos de lectura y selecciona solo los repositorios necesarios. No compartas ni pegues el token en archivos del proyecto, issues, logs o chats.
-4. Conecta la cuenta en DevFlow. El token permanece en memoria durante la sesión, no se guarda en disco. Los repositorios públicos también pueden consultarse sin token.
+3. Pulsa **Continuar con GitHub** y autoriza en el navegador predeterminado. No necesitas crear un token personal. La sesión puede guardarse opcionalmente en Keychain/Credential Manager.
+4. La autorización de cuenta no instala la GitHub App ni concede acceso automáticamente a repositorios privados; la instalación y selección de repositorios son independientes.
 5. Sincroniza manualmente. La aplicación conserva la caché en SQLite. Importa una incidencia; si ya existe la tarea vinculada, puedes actualizarla explícitamente desde la caché.
 6. Para GitHub Projects v2, selecciona propietario, tipo (usuario/organización) y número del tablero. La cuenta/token debe tener los permisos de Projects pertinentes.
 
@@ -108,7 +108,7 @@ La restauración de una copia requiere que el esquema coincida con la versión a
 ## Limitaciones y decisiones explícitas
 
 - Candidata no compilada en este entorno: no hay Rust/Cargo y no se pudo completar la instalación npm. La compatibilidad real de Monterey, WebView2, Intel, Apple Silicon y Windows debe verificarse en cada plataforma. No se han probado APIs reales de GitHub ni se incluyen instaladores.
-- GitHub usa token personal en memoria, sin OAuth Device Flow ni Keychain/Credential Manager persistente. Sin webhooks, sincronización incremental automática, escrituras remotas ni resolución bidireccional de conflictos.
+- OAuth Device Flow requiere Client ID de GitHub App configurado al compilar y Device Flow habilitado; la conexión real no se ha probado contra la App registrada. Véase `docs/GITHUB_OAUTH_SETUP.md`. Sin webhooks, sincronización incremental automática, escrituras remotas ni resolución bidireccional de conflictos.
 - La colaboración es intercambio manual de copias y responsables locales; no hay cuentas compartidas, fusión automática, servidor de colaboración ni edición simultánea.
 - El editor es un editor Markdown por bloques, no un clon completo de Notion (sin bloques de bases de datos, multimedia remota o colaboración en vivo).
 - Las automatizaciones tienen un disparador por estado y una acción de prioridad. No existe un motor general de workflows, temporizadores o scripts.
@@ -118,4 +118,4 @@ La restauración de una copia requiere que el esquema coincida con la versión a
 
 ## Documentación
 
-`AGENTS.md` · `STRUCTURE.md` · `ROADMAP.md` · `CHANGELOG.md` · `SECURITY.md` · `PRIVACIDAD.md` · `CONTRIBUTING.md` · `docs/VERIFICACION.md` · `docs/SQLITE.md` · `docs/GITHUB_INTEGRATION.md`.
+`AGENTS.md` · `STRUCTURE.md` · `ROADMAP.md` · `CHANGELOG.md` · `SECURITY.md` · `PRIVACIDAD.md` · `CONTRIBUTING.md` · `docs/VERIFICACION.md` · `docs/SQLITE.md` · `docs/GITHUB_INTEGRATION.md` · `docs/GITHUB_OAUTH_SETUP.md`.
