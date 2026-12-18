@@ -10,7 +10,7 @@ Centro de gestión de proyectos de software local-first, gratuito y de código a
 - Gestión de incidencias: secuencias por proyecto, tipos, prioridades, estimaciones, fechas, etiquetas, responsables, ciclos y hitos.
 - Tablero Kanban con arrastrar y soltar, orden persistente, alternativa mediante selectores de estado y filtros.
 - Tableros por proyecto con columnas personalizables, categorías semánticas y migración de datos no destructiva con respaldo previo.
-- Espacio contextual por proyecto (resumen, tablero, commits, ciclos, roadmap, documentos y configuración); el panel de commits del tablero permite buscar, filtrar, sincronizar, redimensionar y vincular commits desde la caché local.
+- Espacio contextual por proyecto (resumen, tablero, commits, ciclos, roadmap, documentos, Wiki estática y configuración); el panel de commits del tablero permite buscar, filtrar, sincronizar, redimensionar y vincular commits desde la caché local. La Wiki analiza carpetas elegidas o repositorios GitHub vinculados con SHA fijado, guarda generaciones por proyecto y exporta Markdown; su análisis es heurístico y sus limitaciones se informan en `docs/VERIFICACION.md`.
 - Dashboard, resumen del proyecto, búsqueda global, bandeja de vencimientos y actividad, estadísticas de progreso, velocidad y burndown retrospectivo.
 - Catálogo de proyectos con búsqueda por nombre, prefijo, descripción o lenguaje, filtros, orden, progreso, tareas, actividad, estado de sincronización y vista de cuadrícula/lista persistente.
 - Planificación de ciclos y sprints, hitos y versiones, asignación de tareas existentes y nuevas.

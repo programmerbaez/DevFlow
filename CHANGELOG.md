@@ -2,6 +2,7 @@
 
 ## Cambios sin publicar
 
+- DevFlow Wiki contextual por proyecto: análisis estático acotado de carpetas locales o repositorios GitHub vinculados en una revisión fijada, generaciones SQLite versionadas, progreso/cancelación, navegación, búsqueda, árbol y exportación Markdown offline. Detecciones de rutas, frameworks y arquitectura son heurísticas; no sustituye revisión manual ni ejecuta código analizado.
 - Selectores más legibles en temas claro/oscuro, menú rápido con navegación de teclado y límites de viewport; catálogo de proyectos con vista persistente, lenguaje, actividad, tareas y estado de sincronización.
 - Sincronización GitHub configurable (manual, al abrir o periódica), ETag por página para recursos, cola global serial, reintentos cancelables y estados persistentes; conserva caché/relaciones cuando recursos remotos dejan de estar disponibles. La validación real con GitHub y aceptación end-to-end siguen pendientes.
 - Integración GitHub: consulta paginada de repositorios de la cuenta, filtros por texto/propietario/lenguaje/visibilidad e importación múltiple como proyectos locales con rama y commits iniciales; permite reintentar fallos y reconoce repositorios ya importados. Las incidencias y otros recursos siguen sincronizándose por separado.

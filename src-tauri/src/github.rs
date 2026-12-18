@@ -140,7 +140,7 @@ impl Session {
         Ok(())
     }
 
-    fn token(&self) -> AppResult<Option<String>> {
+    pub(crate) fn token(&self) -> AppResult<Option<String>> {
         if let Some(mut c) = self.credentials()? {
             if c.expires_at
                 .is_some_and(|t| t <= Instant::now() + Duration::from_secs(60))
@@ -567,6 +567,114 @@ async fn background<T: Send + 'static>(
 
 fn string(v: &Value, k: &str) -> String {
     v[k].as_str().unwrap_or("").to_owned()
+}
+
+pub(crate) struct WikiSourceSnapshot {
+    pub(crate) revision: String,
+    pub(crate) files: Vec<WikiSourceFile>,
+    pub(crate) limitations: Vec<String>,
+}
+
+pub(crate) struct WikiSourceFile {
+    pub(crate) path: String,
+    pub(crate) text: String,
+}
+
+pub(crate) async fn wiki_source_snapshot(
+    token: String,
+    repository_id: i64,
+    max_files: usize,
+    max_bytes: usize,
+    cancel: Arc<AtomicBool>,
+) -> AppResult<WikiSourceSnapshot> {
+    if repository_id <= 0 || max_files == 0 || max_bytes == 0 {
+        return Err(err("Límites o ID de repositorio no válidos."));
+    }
+    background(move || {
+        let c = client()?;
+        let cancelled = || check_cancel(&cancel);
+        cancelled()?;
+        let repo = get(&c, &format!("/repositories/{repository_id}"), Some(&token))?;
+        if repo["id"].as_i64() != Some(repository_id) {
+            return Err(err("Identidad del repositorio inesperada."));
+        }
+        let full = repo["full_name"].as_str().ok_or_else(|| err("Metadata incompleta."))?;
+        let (owner, name) = parse_repo(full)?;
+        let branch = repo["default_branch"].as_str().filter(|s| !s.is_empty())
+            .ok_or_else(|| err("Rama predeterminada no disponible."))?;
+        cancelled()?;
+        if !valid_segment(branch) { return Err(err("Rama predeterminada no válida.")); }
+        let commit = get(&c, &format!("/repos/{owner}/{name}/commits/{branch}"), Some(&token))?;
+        let revision = commit["sha"].as_str().filter(|s| valid_sha(s))
+            .ok_or_else(|| err("SHA de commit no válido."))?.to_owned();
+        let tree_sha = commit["commit"]["tree"]["sha"].as_str().filter(|s| valid_sha(s))
+            .ok_or_else(|| err("Árbol de commit no válido."))?.to_owned();
+        cancelled()?;
+        let tree = get(&c, &format!("/repos/{owner}/{name}/git/trees/{tree_sha}?recursive=1"), Some(&token))?;
+        if tree["truncated"].as_bool() != Some(false) {
+            return Err(err("Árbol remoto truncado o incompleto."));
+        }
+        let entries = tree["tree"].as_array().ok_or_else(|| err("Árbol remoto no válido."))?;
+        let mut files = Vec::new();
+        let mut used = 0usize;
+        let mut limitations = Vec::new();
+        for entry in entries {
+            if files.len() >= max_files { limitations.push("Se alcanzó el límite de archivos.".into()); break; }
+            if entry["type"].as_str() != Some("blob") { continue; }
+            let path = match entry["path"].as_str() { Some(p) if wiki_source_path_allowed(p) => p.to_owned(), _ => continue };
+            let size = match entry["size"].as_u64().and_then(|n| usize::try_from(n).ok()) { Some(n) if n <= max_bytes.saturating_sub(used) => n, _ => { limitations.push(format!("Omitido por tamaño: {path}")); continue } };
+            let sha = match entry["sha"].as_str().filter(|s| valid_sha(s)) { Some(s) => s.to_owned(), None => return Err(err("Blob remoto no válido.")) };
+            cancelled()?;
+            let blob = get(&c, &format!("/repos/{owner}/{name}/git/blobs/{sha}"), Some(&token))?;
+            if blob["size"].as_u64() != Some(size as u64) || blob["encoding"].as_str() != Some("base64") {
+                limitations.push(format!("Omitido por respuesta inesperada: {path}"));
+                continue;
+            }
+            let encoded = blob["content"].as_str().ok_or_else(|| err("Contenido remoto no válido."))?;
+            let bytes = decode_base64(encoded)
+                .map_err(|_| err("Contenido remoto no válido."))?;
+            if bytes.len() != size { limitations.push(format!("Omitido por tamaño inesperado: {path}")); continue; }
+            if let Ok(text) = String::from_utf8(bytes) {
+                used += size;
+                files.push(WikiSourceFile { path, text });
+            } else {
+                limitations.push(format!("Omitido por contenido binario: {path}"));
+            }
+        }
+        Ok(WikiSourceSnapshot { revision, files, limitations })
+    }).await
+}
+
+fn valid_sha(s: &str) -> bool {
+    s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn decode_base64(s: &str) -> AppResult<Vec<u8>> {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = Vec::with_capacity(s.len().saturating_mul(3) / 4);
+    let mut acc = 0u32;
+    let mut bits = 0;
+    for b in s.bytes().filter(|b| !b.is_ascii_whitespace()) {
+        if b == b'=' { break; }
+        let value = TABLE.iter().position(|v| *v == b).ok_or_else(|| err("Contenido remoto no válido."))? as u32;
+        acc = (acc << 6) | value;
+        bits += 6;
+        if bits >= 8 { bits -= 8; out.push((acc >> bits) as u8); }
+    }
+    Ok(out)
+}
+
+fn wiki_source_path_allowed(path: &str) -> bool {
+    if path.is_empty() || path.starts_with('/') || path.split('/').any(|p| p == ".." || p == ".") {
+        return false;
+    }
+    let lower = path.to_ascii_lowercase();
+    let name = lower.rsplit('/').next().unwrap_or("");
+    if [".env", ".npmrc", ".pypirc", ".netrc", "id_rsa", "id_ed25519", "credentials", "secrets"]
+        .iter().any(|s| name == *s || name.starts_with(&format!("{s}."))) {
+        return false;
+    }
+    !lower.split('/').any(|p| matches!(p, ".git" | "node_modules" | "vendor" | "target" | "dist" | "build" | "__pycache__"))
 }
 
 pub struct CommitRecord {

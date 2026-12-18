@@ -6,11 +6,13 @@ pub mod github;
 pub mod product;
 pub mod repositories;
 pub mod services;
+pub mod wiki;
 
 use tauri::Manager;
 
 pub fn run() -> tauri::Result<()> {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(github::Session::default())
         .setup(|app| {
             let path = database::storage_path(app.path().app_data_dir()?.as_path())?;
@@ -67,7 +69,13 @@ pub fn run() -> tauri::Result<()> {
             github::github_import_commit_url,
             github::github_sync,
             github::github_cancel_sync,
-            github::github_project
+            github::github_project,
+            wiki::wiki_pick_local,
+            wiki::wiki_set_source,
+            wiki::wiki_get_state,
+            wiki::wiki_generate,
+            wiki::wiki_cancel
         ])
         .run(tauri::generate_context!())
 }
+pub mod wiki_parser;

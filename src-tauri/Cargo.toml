@@ -17,6 +17,14 @@ tauri-build = { version = "=2.2.0", features = [] }
 tauri-utils = "=2.4.0"
 
 [dependencies]
+tree-sitter = "=0.25.3"
+tree-sitter-rust = "=0.24.2"
+tree-sitter-javascript = "=0.25.0"
+tree-sitter-typescript = "=0.23.2"
+tree-sitter-php = "=0.25.2"
+tree-sitter-python = "=0.25.0"
+tree-sitter-swift = "=0.7.4"
+tree-sitter-sequel = "=0.3.13"
 # Tauri: dependencias internas alineadas
 tauri = { version = "=2.5.1", features = [] }
 tauri-utils = "=2.4.0"
@@ -24,6 +32,7 @@ tauri-macros = "=2.2.0"
 tauri-codegen = "=2.2.0"
 tauri-runtime = "=2.6.0"
 tauri-runtime-wry = "=2.6.0"
+tauri-plugin-dialog = "=2.2.0"
 
 # Base de datos
 rusqlite = { version = "=0.32.1", features = ["bundled", "backup"] }

@@ -6,11 +6,18 @@ En el entorno de desarrollo actual:
 
 - `npm run check` — correcto (TypeScript y ESLint).
 - `npm run test` — correcto: 9 pruebas Vitest.
-- `npm run build:web` — correcto: Vite transformó 1844 módulos; aviso de chunk JavaScript mayor de 500 kB sin minificar.
+- `npm run build:web` — correcto: Vite transformó 1845 módulos; aviso de chunk JavaScript de 529,52 kB.
 - `python3 tests/test_product_schema.py -v` — correcto: 24 pruebas, incluidas migración/respaldo, identidad GitHub, aislamiento y relaciones commit-tarea.
-- `cargo check --locked` — correcto desde `src-tauri`.
-- `cargo test --locked` — correcto: 24 pruebas en 5 suites; cubre lock/cancelación, reintentos, ETag/estado y preservación de caché.
+- `cargo check --locked` — correcto desde `src-tauri`; queda un aviso por el campo `Run.files` sin uso.
+- `cargo test --locked` — correcto: 30 pruebas en 5 suites.
+- `cargo test --locked --lib wiki::tests` — correcto: 5 pruebas de Wiki, incluida conservación de generación activa si falla la publicación.
 - `git diff --check` — correcto.
+
+## Wiki (validación limitada)
+
+La implementación incluye migraciones de esquema 005/006, selector nativo local, lectura autenticada de repositorios vinculados a una revisión GitHub fijada, análisis Tree-sitter acotado, estado/progreso por proyecto, cancelación y publicación transaccional de generaciones. La vista contextual permite elegir fuente local o GitHub vinculado, buscar, navegar archivos/símbolos, consultar Markdown guardado offline y exportarlo.
+
+El análisis de manifiestos, frameworks, rutas, entradas, comandos Tauri y SQL es parcial/heurístico; los hallazgos se presentan como detecciones o inferencias con limitaciones. No se ha verificado la compatibilidad MSRV/ABI de todas las gramáticas Tree-sitter con Rust 1.77.2 ni ejecutado la integración Wiki dentro de un WebView Tauri. La validación anterior no prueba llamadas GitHub reales, cancelación de red en producción ni fidelidad semántica completa. No se debe tratar esta implementación como aceptación completa.
 
 ## Cambios de almacenamiento (pendientes de repetir en esta revisión)
 

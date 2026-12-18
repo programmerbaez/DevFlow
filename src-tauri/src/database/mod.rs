@@ -6,11 +6,13 @@ use std::{
     time::Duration,
 };
 
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 6;
 const INITIAL: &str = include_str!("../../migrations/001_initial.sql");
 const SECOND: &str = include_str!("../../migrations/002_productivity.sql");
 const THIRD: &str = include_str!("../../migrations/003_dynamic_boards_github.sql");
 const FOURTH: &str = include_str!("../../migrations/004_github_repo_import.sql");
+const FIFTH: &str = include_str!("../../migrations/005_wiki.sql");
+const SIXTH: &str = include_str!("../../migrations/006_wiki_runs.sql");
 
 /// Selects DevFlow's stable product directory and imports the previous Tauri
 /// location once, without removing or replacing either database.
@@ -237,7 +239,7 @@ fn migrate(conn: &mut Connection, path: &Path) -> AppResult<()> {
             tx.execute_batch(INITIAL)?;
             tx.execute("INSERT INTO schema_migrations(version) VALUES (1)", [])?;
         }
-        [1] | [1, 2] | [1, 2, 3] | [1, 2, 3, 4] => {}
+        [1] | [1, 2] | [1, 2, 3] | [1, 2, 3, 4] | [1, 2, 3, 4, 5] | [1, 2, 3, 4, 5, 6] => {}
         _ => {
             return Err(AppError::new(
                 "schema_version",
@@ -273,6 +275,20 @@ fn migrate(conn: &mut Connection, path: &Path) -> AppResult<()> {
         tx4.execute_batch(FOURTH)?;
         tx4.execute("INSERT INTO schema_migrations(version) VALUES (4)", [])?;
         tx4.commit()?;
+    }
+    let has_v5 = conn.query_row("SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=5)", [], |r| r.get::<_, bool>(0))?;
+    if !has_v5 {
+        let tx5 = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx5.execute_batch(FIFTH)?;
+        tx5.execute("INSERT INTO schema_migrations(version) VALUES (5)", [])?;
+        tx5.commit()?;
+    }
+    let has_v6 = conn.query_row("SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=6)", [], |r| r.get::<_, bool>(0))?;
+    if !has_v6 {
+        let tx6 = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx6.execute_batch(SIXTH)?;
+        tx6.execute("INSERT INTO schema_migrations(version) VALUES (6)", [])?;
+        tx6.commit()?;
     }
     Ok(())
 }

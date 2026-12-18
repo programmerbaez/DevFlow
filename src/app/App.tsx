@@ -46,6 +46,7 @@ import {
 } from '../features/product/Views';
 import { Automation, GitHub, Settings } from '../features/product/Settings';
 import { StatusBadge, suggestPrefix } from '../features/product/ui';
+import { Wiki } from '../features/product/Wiki';
 
 function accentTokens(hex: string) {
   const match = hex.match(/^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i);
@@ -104,10 +105,10 @@ export function App() {
     () => projects.filter((p) => !p.archived_at && p.status !== 'archived'),
     [projects],
   );
-  const savedProjectRoute = data.settings.last_view?.match(/^\/projects\/([^/]+)\/(overview|board|commits|cycles|roadmap|documents|settings)$/);
+  const savedProjectRoute = data.settings.last_view?.match(/^\/projects\/([^/]+)\/(overview|board|commits|cycles|roadmap|documents|wiki|settings)$/);
   const selectedProject =
     activeProjects.find((p) => p.id === data.settings.project) ?? activeProjects[0];
-  const projectRoute = location.pathname.match(/^\/projects\/([^/]+)\/(overview|board|commits|cycles|roadmap|documents|settings)$/);
+  const projectRoute = location.pathname.match(/^\/projects\/([^/]+)\/(overview|board|commits|cycles|roadmap|documents|wiki|settings)$/);
   const projectRoutePath = projectRoute?.[0];
   const savedProjectRoutePath = savedProjectRoute?.[0];
   const savedProjectRouteId = savedProjectRoute?.[1];
@@ -450,7 +451,7 @@ export function App() {
   const currentNav = navigation.find((n) => n.path === location.pathname) ??
     (contextualTab ? navigation.find((n) => ({
       overview: '/project', board: '/boards', commits: '/integrations',
-      cycles: '/cycles', roadmap: '/roadmap', documents: '/documents', settings: '/settings',
+      cycles: '/cycles', roadmap: '/roadmap', documents: '/documents', wiki: '/wiki', settings: '/settings',
     }[contextualTab]) === n.path) : undefined);
   const pageTitle = currentNav
     ? language === 'es'
@@ -769,6 +770,7 @@ export function App() {
                     ['cycles', t('Sprints', 'Cycles')],
                     ['roadmap', t('Roadmap', 'Roadmap')],
                     ['documents', t('Documentación', 'Documents')],
+                    ['wiki', 'Wiki'],
                     ['settings', t('Configuración', 'Settings')],
                   ] as const).map(([tab, label]) => (
                     <NavLink key={tab} to={`/projects/${project.id}/${tab}`} className={({ isActive }) => `project-context-tab ${isActive ? 'active' : ''}`}>
@@ -796,6 +798,7 @@ export function App() {
               <Route path="/projects/:projectId/roadmap" element={<Stages key={`milestones-${project?.id}`} table="milestones" />} />
               <Route path="/documents" element={<Documents key={project?.id} />} />
               <Route path="/projects/:projectId/documents" element={<Documents key={project?.id} />} />
+              <Route path="/projects/:projectId/wiki" element={<Wiki key={project?.id} />} />
               <Route path="/projects/:projectId/settings" element={<ProjectSettings />} />
               <Route path="/integrations" element={<GitHub key={project?.id} login={login} setLogin={setLogin} />} />
               <Route path="/analytics" element={<Analytics />} />

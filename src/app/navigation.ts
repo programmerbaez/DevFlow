@@ -12,6 +12,7 @@ import {
   Settings,
   Workflow,
   Zap,
+  BookMarked,
   type LucideIcon,
 } from 'lucide-react';
 
@@ -37,6 +38,7 @@ export const navigation: NavItem[] = [
   { path: '/cycles', label: 'Ciclos y sprints', en: 'Cycles & sprints', icon: CalendarRange, group: 'project' },
   { path: '/roadmap', label: 'Roadmap', en: 'Roadmap', icon: Map, group: 'project' },
   { path: '/documents', label: 'Documentación', en: 'Documentation', icon: BookOpen, group: 'project' },
+  { path: '/wiki', label: 'Wiki', en: 'Wiki', icon: BookMarked, group: 'project' },
 
   { path: '/integrations', label: 'GitHub', en: 'GitHub', icon: Github, group: 'system' },
   { path: '/automation', label: 'Automatizaciones', en: 'Automations', icon: Zap, group: 'system' },
