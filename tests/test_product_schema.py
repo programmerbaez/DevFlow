@@ -3,6 +3,7 @@ import pathlib, sqlite3, tempfile, unittest
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 V1, V2 = [(ROOT / 'src-tauri/migrations' / f).read_text() for f in ('001_initial.sql','002_productivity.sql')]
 V3 = (ROOT / 'src-tauri/migrations' / '003_dynamic_boards_github.sql').read_text()
+V4 = (ROOT / 'src-tauri/migrations' / '004_github_repo_import.sql').read_text()
 
 class ProductSchemaTests(unittest.TestCase):
     def setUp(self):
@@ -16,6 +17,7 @@ class ProductSchemaTests(unittest.TestCase):
         self.db.executescript(V2)
         self.db.executescript("INSERT INTO cycles(id,project_id,name,start_date,end_date) VALUES ('c','p','Sprint','2026-01-01','2026-01-14'),('c2','p2','Other','2026-01-01','2026-01-14'); INSERT INTO milestones(id,project_id,name) VALUES ('m','p','Release'),('m2','p2','Other'); INSERT INTO members(id,workspace_id,name) VALUES ('u','w','Dev'),('u2','w2','Other'); INSERT INTO documents(id,project_id,title) VALUES ('d','p','Root'),('d2','p','Child'),('d3','p2','Other'); UPDATE documents SET parent_id='d' WHERE id='d2';")
         self.db.executescript(V3)
+        self.db.executescript(V4)
         self.db.commit()
     def tearDown(self):
         self.db.close(); self.temp.cleanup()
@@ -98,5 +100,31 @@ class ProductSchemaTests(unittest.TestCase):
         self.db.execute("DELETE FROM workspaces WHERE id='w'")
         for table in ['tasks','cycles','milestones','documents','labels','rules','github_cache']:
             self.assertEqual(self.db.execute(f"SELECT count(*) FROM {table} WHERE project_id='p'").fetchone()[0],0)
+    def test_github_identity_is_unique_and_metadata_persisted(self):
+        self.db.execute("INSERT INTO github_repositories(id,project_id,owner,name,full_name,url,github_id,language,visibility,license,created_at,remote_updated_at) VALUES ('r','p','owner','repo','owner/repo','https://github.com/owner/repo',42,'Rust','private','MIT','2026-01-01','2026-02-01')")
+        self.assertEqual(self.db.execute("SELECT github_id,language,visibility,license FROM github_repositories WHERE project_id='p'").fetchone(),(42,'Rust','private','MIT'))
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute("INSERT INTO github_repositories(id,project_id,owner,name,full_name,url,github_id) VALUES ('r2','p2','owner','repo','owner/repo','https://github.com/owner/repo',42)")
+    def test_import_board_categories_and_project_isolation(self):
+        self.db.execute("INSERT INTO projects(id,workspace_id,name,prefix) VALUES ('imported','w','Imported','IMPORTED')")
+        self.db.executemany("INSERT INTO project_columns(id,project_id,name,position,category) VALUES (?,?,?,?,?)", [
+            ('i1','imported','Pending',0,'pending'),
+            ('i2','imported','In Development',1,'active'),
+            ('i3','imported','Review',2,'custom'),
+            ('i4','imported','Done',3,'completed'),
+        ])
+        self.assertEqual(self.db.execute("SELECT name,category FROM project_columns WHERE project_id='imported' ORDER BY position").fetchall(),[
+            ('Pending','pending'),('In Development','active'),('Review','custom'),('Done','completed')
+        ])
+        self.assertEqual(self.db.execute("SELECT title FROM tasks WHERE id='t'").fetchone()[0],'Existing task')
+        self.assertEqual(self.db.execute("SELECT count(*) FROM project_columns WHERE project_id='imported'").fetchone()[0],4)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM project_columns WHERE project_id='p'").fetchone()[0],6)
+    def test_import_metadata_and_board_rollback(self):
+        self.db.execute('BEGIN')
+        self.db.execute("INSERT INTO projects(id,workspace_id,name,prefix) VALUES ('rollback','w','Rollback','ROLLBACK')")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute("INSERT INTO project_columns(id,project_id,name,position,category) VALUES ('bad','rollback','Bad',0,'unknown')")
+        self.db.rollback()
+        self.assertIsNone(self.db.execute("SELECT id FROM projects WHERE id='rollback'").fetchone())
 
 if __name__=='__main__':unittest.main(verbosity=2)

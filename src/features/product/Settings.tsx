@@ -11,6 +11,7 @@ import {
   Moon,
   Plus,
   RefreshCw,
+  Search,
   ShieldCheck,
   Sun,
   Upload,
@@ -23,7 +24,23 @@ import { AvatarChip, ColorSwatches, PriorityBadge, StatusBadge, formatBytes } fr
 import type { DatabaseInfo } from '../../lib/database';
 
 type BackupList = { directory: string; files: { name: string; bytes: number }[] };
-type Repo = { name: string; description: string | null; private: boolean };
+type Repo = {
+  id: number;
+  name: string;
+  description: string | null;
+  private: boolean;
+  owner: string;
+  html_url: string;
+  default_branch: string | null;
+  language: string | null;
+  visibility: string;
+  license: string | null;
+  created_at: string;
+  updated_at: string;
+  imported: boolean;
+  project_id: string | null;
+};
+type RepoPage = { repos: Repo[]; has_more: boolean };
 type SyncResult = { count: number; partial: string[]; warnings: string[] };
 type RemoteProject = {
   title: string;
@@ -408,6 +425,15 @@ export function GitHub({
   const nextInterval = useRef(5);
   const rememberRef = useRef(remember);
   const [repos, setRepos] = useState<Repo[]>([]);
+  const [repoPage, setRepoPage] = useState(0);
+  const [repoHasMore, setRepoHasMore] = useState(false);
+  const [repoSearch, setRepoSearch] = useState('');
+  const [repoOwner, setRepoOwner] = useState('');
+  const [repoLanguage, setRepoLanguage] = useState('');
+  const [repoVisibility, setRepoVisibility] = useState('');
+  const [selectedRepos, setSelectedRepos] = useState<number[]>([]);
+  const [importing, setImporting] = useState<number[]>([]);
+  const [importResults, setImportResults] = useState<Record<string, { message: string; syncPending: boolean }>>({});
   const [query, setQuery] = useState('');
   const [kind, setKind] = useState('issues');
   const [result, setResult] = useState<SyncResult | null>(null);
@@ -420,6 +446,43 @@ export function GitHub({
   const [selectedCommit, setSelectedCommit] = useState<Record<string, unknown> | null>(null);
   const [selectedBranch, setSelectedBranch] = useState(text(c.project ?? { id: '' }, 'selected_branch'));
   const p = c.project;
+  const loadRepoPage = async (page: number, reset = false) => {
+    const data = await api<RepoPage>('github_repos_page', { page });
+    setRepos((existing) => reset ? data.repos : [...existing, ...data.repos]);
+    setRepoPage(page);
+    setRepoHasMore(data.has_more);
+  };
+  const importRepos = async (ids: number[]) => {
+    for (const id of ids) {
+      const item = repos.find((r) => r.id === id);
+      if (!item) continue;
+      setImporting((active) => [...active, id]);
+      setImportResults((current) => { const next = { ...current }; delete next[id]; return next; });
+      try {
+        const imported = await api<{ project_id: string; created: boolean }>('github_import_repo', {
+          repository: item,
+          workspaceId: c.workspace?.id,
+        });
+        setRepos((current) => current.map((r) => r.id === id ? { ...r, imported: true, project_id: imported.project_id } : r));
+        try {
+          await api('github_sync_project_repo', { project: imported.project_id, page: 1, force: true });
+          setImportResults((current) => ({ ...current, [id]: { message: c.t('Importado y sincronizado', 'Imported and synced'), syncPending: false } }));
+        } catch (e) {
+          setImportResults((current) => ({ ...current, [id]: { message: `${c.t('Importado; sincronización pendiente', 'Imported; sync pending')}: ${String(e)}`, syncPending: true } }));
+        }
+      } catch (e) {
+        setImportResults((current) => ({ ...current, [id]: { message: String(e), syncPending: false } }));
+      } finally {
+        setImporting((active) => active.filter((key) => key !== id));
+      }
+    }
+  };
+  const filteredRepos = repos.filter((r) =>
+    (!repoSearch || `${r.name} ${r.description ?? ''}`.toLowerCase().includes(repoSearch.toLowerCase())) &&
+    (!repoOwner || r.owner === repoOwner) &&
+    (!repoLanguage || r.language === repoLanguage) &&
+    (!repoVisibility || r.visibility === repoVisibility),
+  );
   useEffect(() => { rememberRef.current = remember; }, [remember]);
 
   useEffect(() => {
@@ -578,60 +641,43 @@ export function GitHub({
             <button
               type="button"
               disabled={c.busy}
-              onClick={() => void c.run(async () => setRepos(await api<Repo[]>('github_repos')))}
+              onClick={() => void c.run(async () => { setSelectedRepos([]); await loadRepoPage(1, true); })}
             >
               <RefreshCw size={14} />
               {c.t('Consultar', 'Fetch')}
             </button>
           </div>
-          {repos.map((r) => (
-            <div className="record-row" key={r.name}>
-              <div>
-                <strong>{r.name}</strong>{' '}
-                <span className="pill">{r.private ? c.t('Privado', 'Private') : c.t('Público', 'Public')}</span>
-                {r.description && <p className="muted">{r.description}</p>}
-              </div>
-              <button
-                type="button"
-                disabled={!c.workspace}
-                onClick={() =>
-                  c.edit({
-                    table: 'projects',
-                    defaults: {
-                      name: r.name.split('/')[1],
-                      prefix: r.name
-                        .split('/')[1]
-                        .replace(/[^a-z0-9]/gi, '')
-                        .toUpperCase()
-                        .slice(0, 8)
-                        .padEnd(2, 'X'),
-                      description: r.description ?? '',
-                      repository_url: `https://github.com/${r.name}`,
-                    },
-                  })
-                }
-              >
-                {c.t('Crear proyecto', 'Create project')}
-              </button>
-              {p && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    void c.run(() =>
-                      api('save_entity', {
-                        table: 'projects',
-                        id: p.id,
-                        scope: null,
-                        values: { repository_url: `https://github.com/${r.name}` },
-                      }),
-                    )
-                  }
-                >
-                  {c.t('Vincular', 'Link')}
-                </button>
-              )}
+          <div className="toolbar">
+            <label style={{ flex: 1 }}><Search size={14} aria-hidden="true" /><input value={repoSearch} onChange={(e) => setRepoSearch(e.target.value)} placeholder={c.t('Buscar repositorios…', 'Search repositories…')} aria-label={c.t('Buscar repositorios', 'Search repositories')} /></label>
+            <select aria-label={c.t('Propietario', 'Owner')} value={repoOwner} onChange={(e) => setRepoOwner(e.target.value)}><option value="">{c.t('Todos los propietarios', 'All owners')}</option>{Array.from(new Set(repos.map((r) => r.owner))).map((owner) => <option key={owner}>{owner}</option>)}</select>
+            <select aria-label={c.t('Lenguaje', 'Language')} value={repoLanguage} onChange={(e) => setRepoLanguage(e.target.value)}><option value="">{c.t('Todos los lenguajes', 'All languages')}</option>{Array.from(new Set(repos.map((r) => r.language).filter(Boolean))).map((language) => <option key={language!}>{language}</option>)}</select>
+            <select aria-label={c.t('Visibilidad', 'Visibility')} value={repoVisibility} onChange={(e) => setRepoVisibility(e.target.value)}><option value="">{c.t('Toda visibilidad', 'All visibility')}</option><option value="public">{c.t('Público', 'Public')}</option><option value="private">{c.t('Privado', 'Private')}</option><option value="internal">{c.t('Interno', 'Internal')}</option></select>
+          </div>
+          {!!filteredRepos.length && <label className="inline-check"><input type="checkbox" checked={filteredRepos.every((r) => selectedRepos.includes(r.id))} onChange={(e) => setSelectedRepos((ids) => e.target.checked ? Array.from(new Set([...ids, ...filteredRepos.filter((r) => !r.imported).map((r) => r.id)])) : ids.filter((id) => !filteredRepos.some((r) => r.id === id)))} />{c.t('Seleccionar/deseleccionar todos los visibles', 'Select/deselect all visible')}</label>}
+          <p className="muted">{selectedRepos.length} {c.t('seleccionados', 'selected')} · {importing.length} {c.t('en progreso', 'in progress')}</p>
+          <button className="primary" type="button" disabled={!selectedRepos.length || !c.workspace || importing.length > 0} onClick={() => void importRepos(selectedRepos)}>{c.t('Importar seleccionados', 'Import selected')}</button>
+          {Object.entries(importResults).map(([id, result]) => {
+            const repoId = Number(id);
+            const item = repos.find((r) => r.id === repoId);
+            return item && <div className="record-row" key={`result-${id}`} role="status"><span>{item.name}: {result.message}</span>{!item.imported ? <button type="button" disabled={importing.includes(repoId)} onClick={() => void importRepos([repoId])}>{c.t('Reintentar', 'Retry')}</button> : result.syncPending && <button type="button" disabled={importing.includes(repoId)} onClick={() => void importRepos([repoId])}>{c.t('Reintentar sincronización', 'Retry sync')}</button>}</div>;
+          })}
+          {filteredRepos.map((r) => (
+            <div className="record-row" key={r.id}>
+              <label className="inline-check"><input type="checkbox" checked={selectedRepos.includes(r.id)} disabled={r.imported || importing.includes(r.id)} onChange={(e) => setSelectedRepos((ids) => e.target.checked ? [...ids, r.id] : ids.filter((id) => id !== r.id))} />{r.name}</label>
+              <span className="pill">{r.visibility || (r.private ? 'private' : 'public')}</span>
+              {r.language && <span className="pill">{r.language}</span>}
+              {r.imported && <StatusBadge value="completed" />}
+              {importing.includes(r.id) && <span role="status">{c.t('Importando…', 'Importing…')}</span>}
+              {r.description && <p className="muted">{r.description}</p>}
+              {p && <button type="button" onClick={() => void c.run(() => api('save_entity', {
+                table: 'projects',
+                id: p.id,
+                scope: null,
+                values: { repository_url: r.html_url },
+              }))}>{c.t('Vincular al proyecto actual', 'Link to current project')}</button>}
             </div>
           ))}
+          {repoHasMore && <button type="button" disabled={c.busy} onClick={() => void c.run(() => loadRepoPage(repoPage + 1))}>{c.t('Cargar más repositorios', 'Load more repositories')}</button>}
         </div>
       )}
 

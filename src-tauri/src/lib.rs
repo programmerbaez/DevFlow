@@ -56,6 +56,8 @@ pub fn run() -> tauri::Result<()> {
             github::github_oauth_restore,
             github::github_disconnect,
             github::github_repos,
+            github::github_repos_page,
+            github::github_import_repo,
             github::github_link_repo,
             github::github_select_branch,
             github::github_sync_project_repo,

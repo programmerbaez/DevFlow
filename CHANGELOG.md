@@ -2,6 +2,7 @@
 
 ## Cambios sin publicar
 
+- Integración GitHub: consulta paginada de repositorios de la cuenta, filtros por texto/propietario/lenguaje/visibilidad e importación múltiple como proyectos locales con rama y commits iniciales; permite reintentar fallos y reconoce repositorios ya importados. Las incidencias y otros recursos siguen sincronizándose por separado.
 - Almacenamiento persistente en carpetas DevFlow por plataforma, migración SQLite no destructiva con respaldo e integridad verificada, y restauración de sesión GitHub en segundo plano al iniciar.
 - Sustitución del acceso principal por OAuth Device Flow de GitHub App, con almacenamiento seguro opcional y preservación de caché local. La validación real requiere App configurada y pruebas manuales.
 

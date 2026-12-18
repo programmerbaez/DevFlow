@@ -1023,6 +1023,120 @@ pub async fn github_repos(session: tauri::State<'_, Session>) -> AppResult<Value
 }
 
 #[tauri::command]
+pub async fn github_repos_page(
+    db: tauri::State<'_, Database>,
+    session: tauri::State<'_, Session>,
+    page: u32,
+) -> AppResult<Value> {
+    if page == 0 {
+        return Err(err("Página no válida."));
+    }
+    let token = session
+        .token()?
+        .ok_or_else(|| err("Conecta tu cuenta primero."))?;
+    let value = background(move || {
+        let c = client()?;
+        get(
+            &c,
+            &format!("/user/repos?per_page=100&page={page}&sort=updated"),
+            Some(&token),
+        )
+    })
+    .await?;
+    let list = value
+        .as_array()
+        .ok_or_else(|| err("Respuesta inesperada."))?;
+    let mut repos = Vec::new();
+    for r in list {
+        let id = r["id"].as_i64().unwrap_or_default();
+        let full = string(r, "full_name");
+        let project_id: Option<String> = db.with_connection(|c| {
+            Ok(c.query_row(
+                "SELECT project_id FROM github_repositories WHERE github_id=?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()?)
+        })?;
+        repos.push(json!({
+            "id": id, "name": full, "description": r["description"], "private": r["private"],
+            "owner": r["owner"]["login"], "html_url": r["html_url"],
+            "default_branch": r["default_branch"], "language": r["language"],
+            "visibility": r["visibility"], "license": r["license"]["spdx_id"],
+            "created_at": r["created_at"], "updated_at": r["updated_at"],
+            "imported": project_id.is_some(), "project_id": project_id
+        }));
+    }
+    Ok(json!({"repos": repos, "has_more": list.len() == 100}))
+}
+
+#[tauri::command]
+pub async fn github_import_repo(db: tauri::State<'_, Database>, session: tauri::State<'_, Session>, workspace_id: String, repository: Value) -> AppResult<Value> {
+    let github_id = repository["id"]
+        .as_i64()
+        .filter(|id| *id > 0)
+        .ok_or_else(|| err("ID de repositorio no válido."))?;
+    domain::id(&workspace_id)?;
+    let token = session.token()?.ok_or_else(|| err("Conecta tu cuenta primero."))?;
+    let meta = background(move || {
+        let c = client()?;
+        let value = get(&c, &format!("/repositories/{github_id}"), Some(&token))?;
+        if value["id"].as_i64() != Some(github_id) { return Err(err("Identidad del repositorio inesperada.")); }
+        Ok(value)
+    }).await?;
+    let full = meta["full_name"].as_str().ok_or_else(|| err("Metadata incompleta."))?.to_owned();
+    let (owner, name) = parse_repo(&full)?;
+    let url = meta["html_url"].as_str().filter(|u| u.starts_with("https://github.com/")).ok_or_else(|| err("URL inválida."))?.to_owned();
+    let description = meta["description"].as_str().unwrap_or("").to_owned();
+    let branch = meta["default_branch"].as_str().filter(|s| !s.is_empty()).unwrap_or("main").to_owned();
+    db.with_connection(|c| {
+        let tx = c.transaction()?;
+        let workspace_exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM workspaces WHERE id=?1 AND archived_at IS NULL)", [&workspace_id], |r| r.get(0))?;
+        if !workspace_exists { return Err(err("Workspace inexistente o archivado.")); }
+        if let Some(existing) = tx.query_row("SELECT project_id FROM github_repositories WHERE github_id=?1", [github_id], |r| r.get::<_, String>(0)).optional()? {
+            tx.execute("UPDATE github_repositories SET owner=?1,name=?2,full_name=?3,url=?4,description=?5,is_private=?6,default_branch=?7,language=?8,visibility=?9,license=?10,created_at=?11,remote_updated_at=?12 WHERE github_id=?13",
+                params![owner, name, full, url, description, meta["private"].as_bool().unwrap_or(false) as i32, branch, meta["language"].as_str(), meta["visibility"].as_str(), meta["license"]["spdx_id"].as_str(), meta["created_at"].as_str(), meta["pushed_at"].as_str(), github_id])?;
+            tx.execute("UPDATE projects SET repository_url=?1 WHERE id=?2", params![url, existing])?;
+            tx.execute("INSERT INTO github_sync_state(id,project_id,resource_key,last_synced_at,last_status) VALUES (?1,?2,'repo_meta',strftime('%Y-%m-%dT%H:%M:%fZ','now'),'ok') ON CONFLICT(project_id,resource_key) DO UPDATE SET last_synced_at=excluded.last_synced_at,last_status='ok',last_error=NULL",
+                params![domain::new_id(), existing])?;
+            tx.commit()?;
+            return Ok(json!({"project_id": existing, "created": false}));
+        }
+        if let Some(existing) = tx.query_row("SELECT id FROM projects WHERE lower(repository_url)=lower(?1) AND workspace_id=?2", params![url, workspace_id], |r| r.get::<_, String>(0)).optional()? {
+            let linked = tx.execute("INSERT INTO github_repositories(id,project_id,owner,name,full_name,url,description,is_private,default_branch,selected_branch,github_id,language,visibility,license,created_at,remote_updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?9,?10,?11,?12,?13,?14,?15) ON CONFLICT(project_id) DO UPDATE SET owner=excluded.owner,name=excluded.name,full_name=excluded.full_name,url=excluded.url,description=excluded.description,is_private=excluded.is_private,default_branch=excluded.default_branch,selected_branch=excluded.selected_branch,github_id=excluded.github_id,language=excluded.language,visibility=excluded.visibility,license=excluded.license,created_at=excluded.created_at,remote_updated_at=excluded.remote_updated_at WHERE github_repositories.github_id IS NULL",
+                params![domain::new_id(), existing, owner, name, full, url, description, meta["private"].as_bool().unwrap_or(false) as i32, branch, github_id, meta["language"].as_str(), meta["visibility"].as_str(), meta["license"]["spdx_id"].as_str(), meta["created_at"].as_str(), meta["pushed_at"].as_str()])?;
+            if linked == 0 {
+                return Err(err("El proyecto ya está vinculado a otro repositorio."));
+            }
+            tx.execute("INSERT INTO github_sync_state(id,project_id,resource_key,last_synced_at,last_status) VALUES (?1,?2,'repo_meta',strftime('%Y-%m-%dT%H:%M:%fZ','now'),'ok') ON CONFLICT(project_id,resource_key) DO UPDATE SET last_synced_at=excluded.last_synced_at,last_status='ok',last_error=NULL",
+                params![domain::new_id(), existing])?;
+            tx.commit()?;
+            return Ok(json!({"project_id": existing, "created": false}));
+        }
+        let project_id = domain::new_id();
+        let title = domain::required(&name, 120)?.to_owned();
+        let stem = name.chars().filter(|c| c.is_ascii_alphanumeric()).take(5).collect::<String>().to_ascii_uppercase();
+        let stem = if stem.len() < 2 { "REPO".to_owned() } else { stem };
+        let mut prefix = stem.clone();
+        let mut suffix = 2;
+        while tx.query_row("SELECT EXISTS(SELECT 1 FROM projects WHERE workspace_id=?1 AND (prefix=?2 OR name=?3))", params![workspace_id, prefix, title], |r| r.get::<_, bool>(0))? {
+            prefix = format!("{stem}{suffix}");
+            suffix += 1;
+        }
+        tx.execute("INSERT INTO projects(id,workspace_id,name,prefix,description,repository_url,selected_branch) VALUES (?1,?2,?3,?4,?5,?6,?7)",
+            params![project_id, workspace_id, title, prefix, description, url, branch])?;
+        tx.execute("INSERT INTO github_repositories(id,project_id,owner,name,full_name,url,description,is_private,default_branch,selected_branch,github_id,language,visibility,license,created_at,remote_updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?9,?10,?11,?12,?13,?14,?15)",
+            params![domain::new_id(), project_id, owner, name, full, url, description, meta["private"].as_bool().unwrap_or(false) as i32, branch, github_id, meta["language"].as_str(), meta["visibility"].as_str(), meta["license"]["spdx_id"].as_str(), meta["created_at"].as_str(), meta["pushed_at"].as_str()])?;
+        for (index, (column, category)) in [("Pending", "pending"), ("In Development", "active"), ("Review", "custom"), ("Done", "completed")].iter().enumerate() {
+            tx.execute("INSERT INTO project_columns(id,project_id,name,color,position,category) VALUES (?1,?2,?3,'#635bff',?4,?5)", params![domain::new_id(), project_id, column, index as i64, category])?;
+        }
+        tx.execute("INSERT INTO github_sync_state(id,project_id,resource_key,last_synced_at,last_status) VALUES (?1,?2,'repo_meta',strftime('%Y-%m-%dT%H:%M:%fZ','now'),'ok')", params![domain::new_id(), project_id])?;
+        tx.commit()?;
+        Ok(json!({"project_id": project_id, "created": true}))
+    })
+}
+
+#[tauri::command]
 pub async fn github_link_repo(
     db: tauri::State<'_, Database>,
     session: tauri::State<'_, Session>,

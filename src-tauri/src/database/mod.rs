@@ -6,10 +6,11 @@ use std::{
     time::Duration,
 };
 
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 const INITIAL: &str = include_str!("../../migrations/001_initial.sql");
 const SECOND: &str = include_str!("../../migrations/002_productivity.sql");
 const THIRD: &str = include_str!("../../migrations/003_dynamic_boards_github.sql");
+const FOURTH: &str = include_str!("../../migrations/004_github_repo_import.sql");
 
 /// Selects DevFlow's stable product directory and imports the previous Tauri
 /// location once, without removing or replacing either database.
@@ -236,7 +237,7 @@ fn migrate(conn: &mut Connection, path: &Path) -> AppResult<()> {
             tx.execute_batch(INITIAL)?;
             tx.execute("INSERT INTO schema_migrations(version) VALUES (1)", [])?;
         }
-        [1] | [1, 2] | [1, 2, 3] => {}
+        [1] | [1, 2] | [1, 2, 3] | [1, 2, 3, 4] => {}
         _ => {
             return Err(AppError::new(
                 "schema_version",
@@ -266,6 +267,12 @@ fn migrate(conn: &mut Connection, path: &Path) -> AppResult<()> {
             tx3.execute("INSERT INTO schema_migrations(version) VALUES (3)", [])?;
         }
         tx3.commit()?;
+    }
+    if versions.len() < 4 {
+        let tx4 = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx4.execute_batch(FOURTH)?;
+        tx4.execute("INSERT INTO schema_migrations(version) VALUES (4)", [])?;
+        tx4.commit()?;
     }
     Ok(())
 }

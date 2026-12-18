@@ -15,6 +15,7 @@ Centro de gestión de proyectos de software local-first, gratuito y de código a
 - Planificación de ciclos y sprints, hitos y versiones, asignación de tareas existentes y nuevas.
 - Documentos jerárquicos con editor Markdown, bloques reordenables, tablas, listas de verificación y vista previa. Sin HTML remoto ni carga de imágenes remotas.
 - GitHub REST: consulta de repositorios públicos o privados, vinculación, caché local de issues, PR, commits, ramas, releases, milestones y ejecuciones de Actions; historial de commits cacheado, vínculos muchos-a-muchos con tareas y sugerencias locales explícitas. GitHub Projects v2 mediante GraphQL (lectura).
+- Selección e importación de repositorios GitHub de forma múltiple: los repositorios seleccionados crean proyectos locales independientes en el espacio de trabajo activo; los ya importados se identifican y no se duplican.
 - Automatizaciones locales: al entrar una tarea a un estado, asignar una prioridad; reglas activables por proyecto.
 - Preferencias persistentes (tema, acento, idioma, selección, barra lateral, última vista), respaldo/restauración de SQLite y exportación/importación de espacios como copias independientes.
 
@@ -95,9 +96,10 @@ Los paquetes no están firmados/notarizados en esta entrega. Para una distribuci
 3. Pulsa **Continuar con GitHub** y autoriza en el navegador predeterminado. No necesitas crear un token personal. Si eliges recordar la sesión, se guarda en Keychain/Credential Manager y se valida al iniciar en segundo plano; la comprobación requiere conexión, pero no bloquea los datos locales.
 4. La autorización de cuenta no instala la GitHub App ni concede acceso automáticamente a repositorios privados; la instalación y selección de repositorios son independientes.
 5. Sincroniza manualmente. La aplicación conserva la caché en SQLite. Importa una incidencia; si ya existe la tarea vinculada, puedes actualizarla explícitamente desde la caché.
+   También puedes consultar tu lista paginada de repositorios, filtrarla y seleccionar varios para crear proyectos locales. La importación sincroniza rama y commits iniciales; incidencias y otros recursos se sincronizan por separado.
 6. Para GitHub Projects v2, selecciona propietario, tipo (usuario/organización) y número del tablero. La cuenta/token debe tener los permisos de Projects pertinentes.
 
-La integración no modifica repositorios, no hace push y no publica cambios remotos. La consulta REST está limitada a 300 registros por tipo y 500 repositorios por sesión de consulta. GitHub Projects consulta hasta 300 elementos. Las categorías que fallan conservan su caché anterior, salvo cuando se cambia el repositorio vinculado. Consulta `docs/GITHUB_INTEGRATION.md`.
+La integración no modifica repositorios, no hace push y no publica cambios remotos. Las consultas REST de recursos están limitadas a 300 registros por tipo; el listado de repositorios usa paginación progresiva. GitHub Projects consulta hasta 300 elementos. Las categorías que fallan conservan su caché anterior, salvo cuando se cambia el repositorio vinculado. Consulta `docs/GITHUB_INTEGRATION.md`.
 
 ## Datos, respaldo e intercambio
 
