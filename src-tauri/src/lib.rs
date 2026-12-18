@@ -61,9 +61,12 @@ pub fn run() -> tauri::Result<()> {
             github::github_link_repo,
             github::github_select_branch,
             github::github_sync_project_repo,
+            github::github_sync_project,
+            github::github_sync_all,
             github::github_fetch_commit_detail,
             github::github_import_commit_url,
             github::github_sync,
+            github::github_cancel_sync,
             github::github_project
         ])
         .run(tauri::generate_context!())

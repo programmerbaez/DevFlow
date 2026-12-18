@@ -445,7 +445,29 @@ export function GitHub({
   const [commitHasMore, setCommitHasMore] = useState(false);
   const [selectedCommit, setSelectedCommit] = useState<Record<string, unknown> | null>(null);
   const [selectedBranch, setSelectedBranch] = useState(text(c.project ?? { id: '' }, 'selected_branch'));
+  const [syncOperations, setSyncOperations] = useState(0);
+  const refreshInFlight = useRef(false);
   const p = c.project;
+  const refresh = c.refresh;
+  const runSync = async <T,>(command: string, args: Record<string, unknown> = {}): Promise<T> => {
+    setSyncOperations((count) => count + 1);
+    try {
+      const result = await api<T>(command, args);
+      await refresh();
+      return result;
+    } finally {
+      setSyncOperations((count) => Math.max(0, count - 1));
+    }
+  };
+  useEffect(() => {
+    if (!syncOperations) return;
+    const poll = window.setInterval(() => {
+      if (refreshInFlight.current) return;
+      refreshInFlight.current = true;
+      void refresh().catch(() => undefined).finally(() => { refreshInFlight.current = false; });
+    }, 1200);
+    return () => window.clearInterval(poll);
+  }, [syncOperations, refresh]);
   const loadRepoPage = async (page: number, reset = false) => {
     const data = await api<RepoPage>('github_repos_page', { page });
     setRepos((existing) => reset ? data.repos : [...existing, ...data.repos]);
@@ -465,7 +487,7 @@ export function GitHub({
         });
         setRepos((current) => current.map((r) => r.id === id ? { ...r, imported: true, project_id: imported.project_id } : r));
         try {
-          await api('github_sync_project_repo', { project: imported.project_id, page: 1, force: true });
+          await runSync('github_sync_project', { project: imported.project_id });
           setImportResults((current) => ({ ...current, [id]: { message: c.t('Importado y sincronizado', 'Imported and synced'), syncPending: false } }));
         } catch (e) {
           setImportResults((current) => ({ ...current, [id]: { message: `${c.t('Importado; sincronización pendiente', 'Imported; sync pending')}: ${String(e)}`, syncPending: true } }));
@@ -730,19 +752,46 @@ export function GitHub({
               type="button"
               className="primary"
               disabled={!p?.repository_url || c.busy}
-              onClick={() => {
-                setResult(null);
-                setSelected(null);
-                void c.run(
-                  async () => setResult(await api<SyncResult>('github_sync', { project: p?.id })),
-                  c.t('Consulta finalizada', 'Fetch finished'),
-                );
-              }}
+                onClick={() => {
+                  setResult(null);
+                  setSelected(null);
+                  void runSync<{ categories: SyncResult }>('github_sync_project', { project: p?.id })
+                    .then((response) => setResult(response.categories));
+                }}
             >
               <RefreshCw size={14} />
               {c.busy ? c.t('Sincronizando…', 'Syncing…') : c.t('Sincronizar datos', 'Sync data')}
             </button>
           </form>
+          {(() => {
+            const states = c.data.github_sync_state.filter((state) => state.project_id === p?.id);
+            const priorities = ['syncing', 'auth_required', 'error', 'offline', 'partial', 'changes_available', 'ok', 'not_modified'];
+            const status = priorities.find((candidate) => states.some((row) => text(row, 'last_status') === candidate)) ?? '';
+            const labels: Record<string, string> = {
+              syncing: c.t('Sincronizando', 'Syncing'),
+              partial: c.t('Sincronización parcial', 'Partial sync'),
+              changes_available: c.t('Hay cambios disponibles', 'Changes available'),
+              offline: c.t('Sin conexión', 'Offline'),
+              auth_required: c.t('Autenticación requerida', 'Authentication required'),
+              error: c.t('Error de sincronización', 'Sync error'),
+            };
+            const successfulTimes = states.map((row) => text(row, 'last_synced_at')).filter(Boolean).sort();
+            const successful = successfulTimes[successfulTimes.length - 1];
+            return <div aria-live="polite" role="status">
+              <strong>{labels[status] ?? (status === 'ok' || status === 'not_modified' ? c.t('Sincronizado', 'Synced') : c.t('Aún no sincronizado', 'Not synced yet'))}</strong>
+              {successful && <span> · {c.t('Último éxito', 'Last success')}: {successful}</span>}
+              {states.map((row) => text(row, 'last_error')).filter(Boolean).map((message) => <span className="danger" key={message}> · {message}</span>)}
+              <span> · {c.t('Los datos en caché siguen disponibles sin conexión.', 'Cached data remains available offline.')}</span>
+            </div>;
+          })()}
+          <div className="toolbar">
+            <button type="button" disabled={!p?.repository_url} onClick={() => p && void runSync('github_sync_project', { project: p.id })}>{c.t('Sincronizar proyecto', 'Sync project')}</button>
+            <button type="button" disabled={!p?.repository_url} onClick={() => p && void api('github_cancel_sync', { project: p.id })}>{c.t('Cancelar sincronización', 'Cancel sync')}</button>
+            <button type="button" onClick={() => void runSync('github_sync_all')}>{c.t('Sincronizar todo', 'Sync all')}</button>
+            <button type="button" onClick={() => void api('github_cancel_sync', { all: true })}>{c.t('Cancelar todo', 'Cancel all')}</button>
+            <label>{c.t('Modo de sincronización', 'Sync mode')}<select value={c.data.settings.github_auto_sync ?? 'manual'} onChange={(e) => void c.set('github_auto_sync', e.target.value)}><option value="manual">Manual</option><option value="on_open">{c.t('Al abrir', 'On open')}</option><option value="periodic">{c.t('Periódica', 'Periodic')}</option></select></label>
+            <label>{c.t('Intervalo (minutos)', 'Interval (minutes)')}<select value={c.data.settings.github_sync_interval_minutes ?? '60'} onChange={(e) => void c.set('github_sync_interval_minutes', e.target.value)}>{['15', '30', '60', '180', '360'].map((minutes) => <option key={minutes} value={minutes}>{minutes}</option>)}</select></label>
+          </div>
 
           {result && (
             <div className="sync-result">
@@ -751,7 +800,7 @@ export function GitHub({
               </strong>
               {result.partial.length > 0 && (
                 <p className="muted" style={{ margin: '4px 0 0' }}>
-                  {c.t('Límite de 300 registros alcanzado en', '300-record limit reached in')}:{' '}
+                  {c.t('Límite de 10 000 registros alcanzado en', '10,000-record limit reached in')}:{' '}
                   {result.partial.join(', ')}
                 </p>
               )}
@@ -765,8 +814,8 @@ export function GitHub({
 
           <p className="muted" style={{ fontSize: 12.5 }}>
             {c.t(
-              'Lectura manual, hasta 300 registros por tipo. No modifica GitHub. Los cambios locales no se envían y la importación no sobrescribe tareas existentes.',
-              'Manual read, up to 300 records per type. Does not change GitHub. Local changes are not pushed, and imports do not overwrite existing tasks.',
+              'Sincronización de solo lectura, hasta 10 000 registros por categoría. No modifica GitHub. Los cambios locales no se envían y la importación no sobrescribe tareas existentes.',
+              'Read-only sync, up to 10,000 records per category. Does not change GitHub. Local changes are not pushed, and imports do not overwrite existing tasks.',
             )}
           </p>
         </ProjectRequired>

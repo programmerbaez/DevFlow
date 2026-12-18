@@ -768,9 +768,9 @@ function ProjectCommitsPanel({
               </select>
             )}
             <button type="button" disabled={!c.project?.repository_url || c.busy} onClick={() => void c.run(async () => {
-              const result = await api<{ hasMore?: boolean }>('github_sync_project_repo', { project: projectId, branch: text(repo ?? undefined, 'selected_branch') || null, page: 1, force: true });
+              await api('github_sync_project', { project: projectId });
+              await c.refresh();
               setPage(1);
-              setHasMore(!!result.hasMore);
             }, c.t('Commits sincronizados', 'Commits synchronized'))}>{c.t('Sincronizar', 'Sync')}</button>
           </div>
           {!c.project?.repository_url ? (

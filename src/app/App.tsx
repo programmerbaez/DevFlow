@@ -83,6 +83,7 @@ export function App() {
   const searchRef = useRef<HTMLInputElement>(null);
   const quickRef = useRef<HTMLDivElement>(null);
   const restored = useRef(false);
+  const autoSyncRunning = useRef(false);
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -145,6 +146,26 @@ export function App() {
     setData(result);
   }, []);
 
+  const syncAllInBackground = useCallback(async () => {
+    if (autoSyncRunning.current) return;
+    autoSyncRunning.current = true;
+    let refreshing = false;
+    const poll = window.setInterval(() => {
+      if (refreshing) return;
+      refreshing = true;
+      void refresh().catch(() => undefined).finally(() => { refreshing = false; });
+    }, 1200);
+    try {
+      await api('github_sync_all');
+      await refresh();
+    } catch {
+      // Sync errors are persisted per project; local data remains available.
+    } finally {
+      window.clearInterval(poll);
+      autoSyncRunning.current = false;
+    }
+  }, [refresh]);
+
   const initialize = useCallback(async () => {
     setInitialError('');
     void api<{ login: string } | null>('github_oauth_restore').then((account) => {
@@ -161,6 +182,22 @@ export function App() {
   useEffect(() => {
     void initialize();
   }, [initialize]);
+
+  const syncMode = data.settings.github_auto_sync ?? 'manual';
+  const syncInterval = Number(data.settings.github_sync_interval_minutes) || 30;
+  useEffect(() => {
+    if (!loaded || !login || syncMode === 'manual') return;
+    void syncAllInBackground();
+  }, [loaded, login, syncMode, syncAllInBackground]);
+
+  useEffect(() => {
+    if (!loaded || !login || syncMode !== 'periodic') return;
+    const timer = window.setInterval(
+      () => void syncAllInBackground(),
+      Math.max(15, syncInterval) * 60_000,
+    );
+    return () => window.clearInterval(timer);
+  }, [loaded, login, syncMode, syncInterval, syncAllInBackground]);
 
   useEffect(() => {
     const theme = data.settings.theme ?? 'system';

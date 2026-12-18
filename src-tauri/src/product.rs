@@ -1699,6 +1699,7 @@ pub fn setting(db: &Database, key: &str, value: &str) -> AppResult<()> {
         "last_view" => value.len() < 80 && value.starts_with('/'),
         "accent" => sql_value("color", &json!(value)).is_ok(),
         "github_auto_sync" => ["manual", "on_open", "periodic"].contains(&value),
+        "github_sync_interval_minutes" => ["15", "30", "60", "180", "360"].contains(&value),
         _ => false,
     };
     if !valid {

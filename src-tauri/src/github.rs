@@ -8,12 +8,13 @@ use reqwest::blocking::Client;
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
 use std::{
+    collections::HashMap,
     io::Read,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 const DEFAULT_CLIENT_ID: &str = "Iv23lincGUt8C6F0BAJY";
@@ -45,9 +46,73 @@ pub struct Session {
     device_code: Mutex<Option<String>>,
     device_expires_at: Mutex<Option<Instant>>,
     polling: AtomicBool,
+    syncs: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    sync_all_running: AtomicBool,
+    cancel_sync_all: AtomicBool,
+}
+
+struct SyncGuard<'a> {
+    session: &'a Session,
+    project: String,
+    cancel: Arc<AtomicBool>,
+}
+impl SyncGuard<'_> {
+    fn cancel_flag(&self) -> Arc<AtomicBool> {
+        self.cancel.clone()
+    }
+}
+
+impl Drop for SyncGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut syncs) = self.session.syncs.lock() {
+            if syncs.get(&self.project).is_some_and(|v| Arc::ptr_eq(v, &self.cancel)) {
+                syncs.remove(&self.project);
+            }
+        }
+    }
 }
 
 impl Session {
+    fn begin_sync_all(&self) -> AppResult<SyncAllGuard<'_>> {
+        self.sync_all_running
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .map_err(|_| err("Ya hay una sincronización global en curso."))?;
+        let syncs = match self.syncs.lock() {
+            Ok(syncs) => syncs,
+            Err(_) => {
+                self.sync_all_running.store(false, Ordering::SeqCst);
+                return Err(err("Sesión no disponible."));
+            }
+        };
+        if !syncs.is_empty() {
+            self.sync_all_running.store(false, Ordering::SeqCst);
+            return Err(err("Ya hay una sincronización en curso."));
+        }
+        drop(syncs);
+        self.cancel_sync_all.store(false, Ordering::SeqCst);
+        Ok(SyncAllGuard { session: self })
+    }
+
+    fn begin_sync(&self, project: &str) -> AppResult<SyncGuard<'_>> {
+        let mut syncs = self.syncs.lock().map_err(|_| err("Sesión no disponible."))?;
+        if self.sync_all_running.load(Ordering::SeqCst) || !syncs.is_empty() {
+            return Err(err("Ya hay una sincronización en curso."));
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        syncs.insert(project.to_owned(), cancel.clone());
+        Ok(SyncGuard { session: self, project: project.to_owned(), cancel })
+    }
+
+    fn begin_sync_in_batch(&self, project: &str) -> AppResult<SyncGuard<'_>> {
+        let mut syncs = self.syncs.lock().map_err(|_| err("Sesión no disponible."))?;
+        if !self.sync_all_running.load(Ordering::SeqCst) || !syncs.is_empty() {
+            return Err(err("Ya hay otra sincronización en curso."));
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        syncs.insert(project.to_owned(), cancel.clone());
+        Ok(SyncGuard { session: self, project: project.to_owned(), cancel })
+    }
+
     fn credentials(&self) -> AppResult<Option<Credentials>> {
         let value = self
             .credentials
@@ -162,6 +227,25 @@ impl Session {
             .credentials
             .lock()
             .map_err(|_| err("Sesión no disponible."))? = Some(c);
+        Ok(())
+    }
+}
+
+struct SyncAllGuard<'a> {
+    session: &'a Session,
+}
+
+impl Drop for SyncAllGuard<'_> {
+    fn drop(&mut self) {
+        self.session.sync_all_running.store(false, Ordering::SeqCst);
+        self.session.cancel_sync_all.store(false, Ordering::SeqCst);
+    }
+}
+
+fn check_cancel(cancel: &AtomicBool) -> AppResult<()> {
+    if cancel.load(Ordering::SeqCst) {
+        Err(err("Sincronización cancelada."))
+    } else {
         Ok(())
     }
 }
@@ -353,6 +437,30 @@ struct FetchResponse {
     rate_remaining: Option<i64>,
     body: Option<Value>,
 }
+const MAX_RETRIES: usize = 2;
+const MAX_RETRY_WAIT: Duration = Duration::from_secs(3600);
+const MAX_CATEGORY_PAGES: u32 = 100;
+
+fn retry_delay(status: u16, retry_after: Option<Duration>, reset: Option<SystemTime>, rate_remaining: Option<i64>, attempt: usize) -> Option<Duration> {
+    let limited = status == 429 || (status == 403 && (retry_after.is_some() || rate_remaining == Some(0)));
+    if !(status >= 500 || limited) || attempt >= MAX_RETRIES { return None; }
+    Some(retry_after.or_else(|| (rate_remaining == Some(0)).then(|| reset.map(|t| t.duration_since(SystemTime::now()).unwrap_or_default())).flatten())
+        .unwrap_or_else(|| Duration::from_secs(1_u64 << attempt.min(5))).min(MAX_RETRY_WAIT))
+}
+fn parse_retry_after(value: Option<&str>) -> Option<Duration> {
+    value.and_then(|s| s.parse::<u64>().ok()).map(Duration::from_secs)
+}
+fn parse_rate_reset(value: Option<&str>) -> Option<SystemTime> {
+    value.and_then(|s| s.parse::<u64>().ok()).map(|s| UNIX_EPOCH + Duration::from_secs(s))
+}
+fn wait_retry(delay: Duration, cancel: Option<&AtomicBool>) -> AppResult<()> {
+    let end = Instant::now() + delay;
+    while Instant::now() < end {
+        if cancel.is_some_and(|flag| flag.load(Ordering::SeqCst)) { return Err(err("Sincronización cancelada.")); }
+        std::thread::sleep((end - Instant::now()).min(Duration::from_millis(100)));
+    }
+    Ok(())
+}
 
 fn get_conditional(
     client: &Client,
@@ -360,6 +468,18 @@ fn get_conditional(
     token: Option<&str>,
     etag: Option<&str>,
 ) -> AppResult<FetchResponse> {
+    get_conditional_retry(client, path, token, etag, None)
+}
+
+fn get_conditional_retry(
+    client: &Client,
+    path: &str,
+    token: Option<&str>,
+    etag: Option<&str>,
+    cancel: Option<&AtomicBool>,
+) -> AppResult<FetchResponse> {
+    for attempt in 0..=MAX_RETRIES {
+    if cancel.is_some_and(|flag| flag.load(Ordering::SeqCst)) { return Err(err("Sincronización cancelada.")); }
     let mut req = client
         .get(format!("https://api.github.com{path}"))
         .header("Accept", "application/vnd.github+json")
@@ -370,10 +490,17 @@ fn get_conditional(
     if let Some(tag) = etag.filter(|s| !s.is_empty()) {
         req = req.header("If-None-Match", tag);
     }
-    let resp = req
-        .send()
-        .map_err(|_| err("No fue posible contactar a GitHub."))?;
+    let resp = match req.send() {
+        Ok(resp) => resp,
+        Err(_) if attempt < MAX_RETRIES => {
+            wait_retry(retry_delay(500, None, None, None, attempt).unwrap(), cancel)?;
+            continue;
+        }
+        Err(_) => return Err(AppError::new("offline", "No fue posible contactar a GitHub.")),
+    };
     let status = resp.status().as_u16();
+    let retry_after = parse_retry_after(resp.headers().get("retry-after").and_then(|v| v.to_str().ok()));
+    let rate_reset = parse_rate_reset(resp.headers().get("x-ratelimit-reset").and_then(|v| v.to_str().ok()));
     let next_etag = resp
         .headers()
         .get("etag")
@@ -385,6 +512,10 @@ fn get_conditional(
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.parse::<i64>().ok());
 
+    if let Some(delay) = retry_delay(status, retry_after, rate_reset, rate_remaining, attempt) {
+        wait_retry(delay, cancel)?;
+        continue;
+    }
     if status == 304 {
         return Ok(FetchResponse {
             etag: next_etag.or_else(|| etag.map(|s| s.to_owned())),
@@ -393,12 +524,14 @@ fn get_conditional(
         });
     }
     if status != 200 {
-        return Err(err(match status {
-            401 => "Credenciales inválidas o vencidas.",
-            403 | 429 => "Permiso insuficiente o límite de API alcanzado.",
-            404 => "Recurso no encontrado o sin acceso.",
-            _ => "GitHub devolvió un error.",
-        }));
+        return Err(match status {
+            401 => AppError::new("auth_required", "Credenciales inválidas o vencidas."),
+            403 if rate_remaining == Some(0) || retry_after.is_some() => AppError::new("rate_limit", "Límite de API alcanzado."),
+            403 => AppError::new("permission", "Permiso insuficiente."),
+            429 => AppError::new("rate_limit", "Límite de API alcanzado."),
+            404 => AppError::new("remote_unavailable", "Recurso no encontrado o sin acceso."),
+            _ => AppError::new("github", "GitHub devolvió un error."),
+        });
     }
     let mut bytes = Vec::new();
     resp.take(20_000_001)
@@ -409,11 +542,13 @@ fn get_conditional(
     }
     let body: Value =
         serde_json::from_slice(&bytes).map_err(|_| err("Respuesta JSON inválida."))?;
-    Ok(FetchResponse {
+    return Ok(FetchResponse {
         etag: next_etag,
         rate_remaining,
         body: Some(body),
     })
+    }
+    unreachable!("retry attempts are bounded")
 }
 
 fn get(client: &Client, path: &str, token: Option<&str>) -> AppResult<Value> {
@@ -617,7 +752,7 @@ fn upsert_sync_state(
          VALUES (?1,?2,?3,?4,strftime('%Y-%m-%dT%H:%M:%fZ','now'),?5,?6)
          ON CONFLICT(project_id,resource_key) DO UPDATE SET
            etag=coalesce(excluded.etag, github_sync_state.etag),
-           last_synced_at=excluded.last_synced_at,
+           last_synced_at=CASE WHEN excluded.last_status IN ('ok','not_modified') THEN excluded.last_synced_at ELSE github_sync_state.last_synced_at END,
            last_status=excluded.last_status,
            last_error=excluded.last_error",
         params![
@@ -630,6 +765,41 @@ fn upsert_sync_state(
         ],
     )?;
     Ok(())
+}
+
+fn sync_error_status(code: &str) -> &'static str {
+    match code {
+        "offline" => "offline",
+        "auth_required" => "auth_required",
+        _ => "error",
+    }
+}
+
+fn record_project_sync_status(
+    db: &Database,
+    project: &str,
+    status: &str,
+    error: Option<&str>,
+) -> AppResult<()> {
+    db.with_connection(|c| upsert_sync_state(c, project, "sync", None, status, error))
+}
+
+fn sync_result_status(result: &Value) -> &'static str {
+    let partial = result["partial"]
+        .as_array()
+        .is_some_and(|items| !items.is_empty())
+        || result["categories"]["partial"]
+            .as_array()
+            .is_some_and(|items| !items.is_empty());
+    if partial {
+        "partial"
+    } else if result["count"].as_u64().unwrap_or_default() > 0
+        || result["categories"]["count"].as_u64().unwrap_or_default() > 0
+    {
+        "changes_available"
+    } else {
+        "ok"
+    }
 }
 
 #[tauri::command]
@@ -1144,6 +1314,7 @@ pub async fn github_link_repo(
     repository: String,
 ) -> AppResult<Value> {
     domain::id(&project)?;
+    let _sync_guard = session.begin_sync(&project)?;
     let trimmed = repository.trim().to_owned();
     if trimmed.is_empty() {
         db.with_connection(|c| {
@@ -1293,15 +1464,38 @@ pub async fn github_sync_project_repo(
     force: Option<bool>,
 ) -> AppResult<Value> {
     domain::id(&project)?;
+    let _sync_guard = session.begin_sync(&project)?;
+    record_project_sync_status(&db, &project, "syncing", None)?;
+    match github_sync_project_repo_inner(&db, &session, project.clone(), branch, page, force, _sync_guard.cancel_flag()).await {
+        Ok(value) => {
+            record_project_sync_status(&db, &project, "ok", None)?;
+            Ok(value)
+        }
+        Err(error) => {
+            let _ = record_project_sync_status(&db, &project, sync_error_status(&error.code), Some(&error.message));
+            Err(error)
+        }
+    }
+}
+
+async fn github_sync_project_repo_inner(
+    db: &Database,
+    session: &Session,
+    project: String,
+    branch: Option<String>,
+    page: Option<u32>,
+    force: Option<bool>,
+    cancel: Arc<AtomicBool>,
+) -> AppResult<Value> {
     let page = page.unwrap_or(1).clamp(1, 50);
     let force = force.unwrap_or(false);
 
-    let (repo_url, stored_branch, meta_etag, branches_etag, commits_etag) =
+    let (repo_url, github_id, stored_branch, meta_etag, branches_etag, commits_etag) =
         db.with_connection(|c| {
-            let (repo_opt, sel_branch): (Option<String>, Option<String>) = c.query_row(
-                "SELECT repository_url,selected_branch FROM projects WHERE id=?1",
+            let (repo_opt, github_id, sel_branch): (Option<String>, Option<i64>, Option<String>) = c.query_row(
+                "SELECT p.repository_url,gr.github_id,p.selected_branch FROM projects p LEFT JOIN github_repositories gr ON gr.project_id=p.id WHERE p.id=?1",
                 [&project],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )?;
             let repo_url =
                 repo_opt.ok_or_else(|| err("El proyecto no tiene un repositorio vinculado."))?;
@@ -1326,7 +1520,7 @@ pub async fn github_sync_project_repo(
             let m_etag = get_etag("repo_meta");
             let b_etag = get_etag("branches");
             let c_etag = get_etag(&format!("commits:{active_branch}:page:{page}"));
-            Ok((repo_url, active_branch, m_etag, b_etag, c_etag))
+            Ok((repo_url, github_id, active_branch, m_etag, b_etag, c_etag))
         })?;
 
     let (owner, name) = parse_repo(&repo_url)?;
@@ -1334,9 +1528,17 @@ pub async fn github_sync_project_repo(
     let active_branch = stored_branch.clone();
 
     let res = background(move || {
+        check_cancel(&cancel)?;
         let c = client()?;
+        let meta_path = github_id.map(|id| format!("/repositories/{id}")).unwrap_or_else(|| format!("/repos/{owner}/{name}"));
+        let meta_res = get_conditional_retry(&c, &meta_path, token.as_deref(), meta_etag.as_deref(), Some(&cancel))?;
+        check_cancel(&cancel)?;
+        let (owner, name) = if let Some(body) = meta_res.body.as_ref() {
+            body["full_name"].as_str().map(parse_repo).transpose()?.unwrap_or((owner, name))
+        } else {
+            (owner, name)
+        };
         let root = format!("/repos/{owner}/{name}");
-        let meta_res = get_conditional(&c, &root, token.as_deref(), meta_etag.as_deref())?;
         let resolved_branch = if branch.is_some() {
             active_branch.clone()
         } else if let Some(ref body) = meta_res.body {
@@ -1348,18 +1550,21 @@ pub async fn github_sync_project_repo(
             active_branch.clone()
         };
 
-        let branches_res = get_conditional(
+        let branches_res = get_conditional_retry(
             &c,
             &format!("{root}/branches?per_page=100"),
             token.as_deref(),
             branches_etag.as_deref(),
+            Some(&cancel),
         );
+        check_cancel(&cancel)?;
         let commits_path = format!(
             "{root}/commits?sha={}&per_page=30&page={page}",
             resolved_branch.replace(' ', "%20")
         );
         let commits_res =
-            get_conditional(&c, &commits_path, token.as_deref(), commits_etag.as_deref())?;
+            get_conditional_retry(&c, &commits_path, token.as_deref(), commits_etag.as_deref(), Some(&cancel))?;
+        check_cancel(&cancel)?;
 
         Ok((
             owner,
@@ -1375,12 +1580,13 @@ pub async fn github_sync_project_repo(
     match res {
         Err(e) => {
             let _ = db.with_connection(|c| {
+                upsert_sync_state(c, &project, "repo_meta", None, sync_error_status(&e.code), Some(&e.message))?;
                 upsert_sync_state(
                     c,
                     &project,
                     &format!("commits:{stored_branch}:page:{page}"),
                     None,
-                    "error",
+                    sync_error_status(&e.code),
                     Some(&e.message),
                 )
             });
@@ -1404,6 +1610,7 @@ pub async fn github_sync_project_repo(
                         .filter(|u| u.starts_with("https://github.com/"))
                         .unwrap_or(&format!("https://github.com/{repo_full}"))
                         .to_owned();
+                    tx.execute("UPDATE projects SET repository_url=?2 WHERE id=?1", params![project, html])?;
                     let desc = body["description"].as_str().unwrap_or("").to_owned();
                     let priv_flag = body["private"].as_bool().unwrap_or(false);
                     let def_branch = body["default_branch"].as_str().unwrap_or("main").to_owned();
@@ -1448,16 +1655,12 @@ pub async fn github_sync_project_repo(
                     &project,
                     "repo_meta",
                     meta_res.etag.as_deref(),
-                    "ok",
+                    if meta_res.body.is_some() { "ok" } else { "not_modified" },
                     None,
                 )?;
 
                 if let Ok(ref b_res) = branches_res {
                     if let Some(arr) = b_res.body.as_ref().and_then(Value::as_array) {
-                        tx.execute(
-                            "DELETE FROM github_cache WHERE project_id=?1 AND kind='branches'",
-                            [&project],
-                        )?;
                         for b in arr {
                             if let Some(item) = normalize("branches", b, &repo_norm) {
                                 tx.execute(
@@ -1483,7 +1686,7 @@ pub async fn github_sync_project_repo(
                         &project,
                         "branches",
                         b_res.etag.as_deref(),
-                        "ok",
+                        if b_res.body.is_some() { "ok" } else { "not_modified" },
                         None,
                     )?;
                 }
@@ -1674,6 +1877,22 @@ struct Item {
     updated: String,
 }
 
+fn upsert_cache_items(
+    tx: &rusqlite::Transaction<'_>,
+    project: &str,
+    items: Vec<Item>,
+) -> AppResult<usize> {
+    let mut count = 0;
+    for item in items {
+        tx.execute(
+            "INSERT INTO github_cache(id,project_id,kind,remote_key,title,state,url,body,updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9) ON CONFLICT(project_id,kind,remote_key) DO UPDATE SET title=excluded.title,state=excluded.state,url=excluded.url,body=excluded.body,updated_at=excluded.updated_at",
+            params![domain::new_id(), project, item.kind, item.key, item.title, item.state, item.url, item.body, item.updated],
+        )?;
+        count += 1;
+    }
+    Ok(count)
+}
+
 fn normalize(kind: &str, v: &Value, repo: &str) -> Option<Item> {
     if kind == "issues" && v.get("pull_request").is_some() {
         return None;
@@ -1736,6 +1955,27 @@ pub async fn github_sync(
     session: tauri::State<'_, Session>,
     project: String,
 ) -> AppResult<Value> {
+    domain::id(&project)?;
+    let _sync_guard = session.begin_sync(&project)?;
+    record_project_sync_status(&db, &project, "syncing", None)?;
+    match github_sync_inner(&db, &session, project.clone(), _sync_guard.cancel_flag()).await {
+        Ok(result) => {
+            record_project_sync_status(&db, &project, sync_result_status(&result), None)?;
+            Ok(result)
+        }
+        Err(error) => {
+            let _ = record_project_sync_status(
+                &db,
+                &project,
+                sync_error_status(&error.code),
+                Some(&error.message),
+            );
+            Err(error)
+        }
+    }
+}
+
+async fn github_sync_inner(db: &Database, session: &Session, project: String, cancel: Arc<AtomicBool>) -> AppResult<Value> {
     let repo: String = db.with_connection(|c| {
         Ok(c.query_row(
             "SELECT repository_url FROM projects WHERE id=?1",
@@ -1750,103 +1990,229 @@ pub async fn github_sync(
         owner.to_ascii_lowercase(),
         name.to_ascii_lowercase()
     );
-    let (items, partial, warnings) = background(move || {
-        let c = client()?;
-        let mut items = Vec::new();
-        let mut partial = Vec::new();
-        let mut warnings = Vec::new();
-        let root = format!("/repos/{owner}/{name}");
-        get(&c, &root, token.as_deref())?;
-        for (kind, path) in [
-            ("issues", "issues?state=all"),
-            ("pulls", "pulls?state=all"),
-            ("commits", "commits?"),
-            ("branches", "branches?"),
-            ("releases", "releases?"),
-            ("milestones", "milestones?state=all"),
-            ("runs", "actions/runs?"),
-        ] {
-            let mut group = Vec::new();
-            let mut failed = false;
-            for page in 1..=3 {
-                let sep = if path.ends_with('?') { "" } else { "&" };
-                let v = match get(
-                    &c,
-                    &format!("{root}/{path}{sep}per_page=100&page={page}"),
-                    token.as_deref(),
-                ) {
-                    Ok(v) => v,
-                    Err(e) => {
-                        warnings.push(format!("{kind}: {}", e.message));
-                        failed = true;
-                        break;
-                    }
-                };
-                let arr = if kind == "runs" {
-                    v["workflow_runs"].as_array()
-                } else {
-                    v.as_array()
-                };
-                let Some(arr) = arr else {
-                    warnings.push(format!("{kind}: formato inesperado"));
-                    failed = true;
-                    break;
-                };
-                for row in arr {
-                    if let Some(item) = normalize(kind, row, &repo_key) {
-                        group.push(item);
-                    }
-                }
-                if arr.len() < 100 {
-                    break;
-                }
-                if page == 3 {
-                    partial.push(kind.to_owned());
-                }
-            }
-            if !failed {
-                items.push((kind.to_owned(), group));
-            }
-        }
-        Ok((items, partial, warnings))
-    })
-    .await?;
-
-    let count = db.with_connection(|c| {
-        let tx = c.transaction()?;
-        let current: String =
-            tx.query_row("SELECT repository_url FROM projects WHERE id=?1", [&project], |r| r.get(0))?;
-        if current != repo {
-            return Err(err("El repositorio cambió durante la sincronización."));
-        }
-        let mut count = 0;
-        for (kind, group) in items {
-            tx.execute(
-                "DELETE FROM github_cache WHERE project_id=?1 AND kind=?2",
-                params![project, kind],
-            )?;
-            for i in group {
-                tx.execute(
-                    "INSERT INTO github_cache(id,project_id,kind,remote_key,title,state,url,body,updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9) ON CONFLICT(project_id,kind,remote_key) DO UPDATE SET title=excluded.title,state=excluded.state,url=excluded.url,body=excluded.body,updated_at=excluded.updated_at",
-                    params![
-                        domain::new_id(),
-                        project,
-                        i.kind,
-                        i.key,
-                        i.title,
-                        i.state,
-                        i.url,
-                        i.body,
-                        i.updated
-                    ],
-                )?;
-                count += 1;
-            }
-        }
-        tx.commit()?;
-        Ok(count)
+    let cached_etags = db.with_connection(|c| {
+        let mut stmt = c.prepare("SELECT resource_key,etag FROM github_sync_state WHERE project_id=?1 AND etag IS NOT NULL")?;
+        let rows = stmt.query_map([&project], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        rows.collect::<Result<HashMap<_, _>, _>>().map_err(Into::into)
     })?;
+    check_cancel(&cancel)?;
+    let root = format!("/repos/{owner}/{name}");
+    let request_client = client()?;
+    let root_client = request_client.clone();
+    let request_root = root.clone();
+    let request_token = token.clone();
+    let request_cancel = cancel.clone();
+    if let Err(e) = background(move || {
+        get_conditional_retry(&root_client, &request_root, request_token.as_deref(), None, Some(&request_cancel))
+    }).await {
+        let _ = db.with_connection(|c| {
+            upsert_sync_state(c, &project, "repo_meta", None, sync_error_status(&e.code), Some(&e.message))
+        });
+        return Err(e);
+    }
+
+    let mut count = 0_usize;
+    let mut partial = Vec::new();
+    let mut warnings = Vec::new();
+    for (kind, path) in [
+        ("issues", "issues?state=all"),
+        ("pulls", "pulls?state=all"),
+        ("commits", "commits?"),
+        ("branches", "branches?"),
+        ("releases", "releases?"),
+        ("milestones", "milestones?state=all"),
+        ("runs", "actions/runs?"),
+    ] {
+        check_cancel(&cancel)?;
+        let mut page = 1_u32;
+        loop {
+            check_cancel(&cancel)?;
+            let resource_key = format!("{kind}:page:{page}");
+            let old_etag = cached_etags.get(&resource_key).cloned();
+            let separator = if path.ends_with('?') { "" } else { "&" };
+            let request_path = format!("{root}/{path}{separator}per_page=100&page={page}");
+            let request_client = request_client.clone();
+            let request_token = token.clone();
+            let request_cancel = cancel.clone();
+            let response = background(move || {
+                get_conditional_retry(
+                    &request_client,
+                    &request_path,
+                    request_token.as_deref(),
+                    old_etag.as_deref(),
+                    Some(&request_cancel),
+                )
+            })
+            .await;
+            let response = match response {
+                Ok(response) => response,
+                Err(e) => {
+                    warnings.push(format!("{kind}: {}", e.message));
+                    partial.push(kind.to_owned());
+                    db.with_connection(|c| {
+                        upsert_sync_state(c, &project, &resource_key, None, sync_error_status(&e.code), Some(&e.message))
+                    })?;
+                    break;
+                }
+            };
+            check_cancel(&cancel)?;
+            let page_status = if response.body.is_some() { "ok" } else { "not_modified" };
+            let Some(body) = response.body else {
+                db.with_connection(|c| {
+                    upsert_sync_state(c, &project, &resource_key, response.etag.as_deref(), page_status, None)
+                })?;
+                page += 1;
+                continue;
+            };
+            let values = if kind == "runs" {
+                body["workflow_runs"].as_array()
+            } else {
+                body.as_array()
+            };
+            let Some(values) = values else {
+                let warning = format!("{kind}: formato inesperado");
+                warnings.push(warning.clone());
+                partial.push(kind.to_owned());
+                db.with_connection(|c| {
+                    upsert_sync_state(c, &project, &resource_key, None, "error", Some(&warning))
+                })?;
+                break;
+            };
+            let items = values.iter().filter_map(|value| normalize(kind, value, &repo_key)).collect::<Vec<_>>();
+            let item_count = items.len();
+            db.with_connection(|c| {
+                let tx = c.transaction()?;
+                let current: String = tx.query_row("SELECT repository_url FROM projects WHERE id=?1", [&project], |r| r.get(0))?;
+                if current != repo {
+                    return Err(err("El repositorio cambió durante la sincronización."));
+                }
+                upsert_cache_items(&tx, &project, items)?;
+                upsert_sync_state(&tx, &project, &resource_key, response.etag.as_deref(), page_status, None)?;
+                tx.commit()?;
+                Ok(())
+            })?;
+            count += item_count;
+            if values.len() < 100 {
+                break;
+            }
+            if page >= MAX_CATEGORY_PAGES {
+                let warning = format!("{kind}: límite local de páginas alcanzado");
+                warnings.push(warning.clone());
+                partial.push(kind.to_owned());
+                db.with_connection(|c| upsert_sync_state(c, &project, &resource_key, None, "partial", Some(&warning)))?;
+                break;
+            }
+            page += 1;
+        }
+    }
     Ok(json!({"count": count, "partial": partial, "warnings": warnings}))
+}
+
+#[tauri::command]
+pub async fn github_sync_project(
+    db: tauri::State<'_, Database>,
+    session: tauri::State<'_, Session>,
+    project: String,
+) -> AppResult<Value> {
+    domain::id(&project)?;
+    let _sync_guard = session.begin_sync(&project)?;
+    record_project_sync_status(&db, &project, "syncing", None)?;
+    let cancel = _sync_guard.cancel_flag();
+    let result = async {
+        let repo = github_sync_project_repo_inner(&db, &session, project.clone(), None, None, None, cancel.clone()).await?;
+        let categories = github_sync_inner(&db, &session, project.clone(), cancel).await?;
+        Ok::<_, AppError>(json!({"repository": repo, "categories": categories}))
+    }.await;
+    match result {
+        Ok(value) => {
+            record_project_sync_status(&db, &project, sync_result_status(&value), None)?;
+            Ok(value)
+        }
+        Err(error) => {
+            let _ = record_project_sync_status(
+                &db,
+                &project,
+                sync_error_status(&error.code),
+                Some(&error.message),
+            );
+            Err(error)
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn github_sync_all(
+    db: tauri::State<'_, Database>,
+    session: tauri::State<'_, Session>,
+) -> AppResult<Value> {
+    let _all_guard = session.begin_sync_all()?;
+    let projects = db.with_connection(|c| {
+        let mut stmt = c.prepare("SELECT id FROM projects WHERE repository_url IS NOT NULL ORDER BY id")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    })?;
+    let mut results = Vec::new();
+    for project in projects {
+        if session.cancel_sync_all.load(Ordering::SeqCst) {
+            break;
+        }
+        let result = async {
+            let guard = session.begin_sync_in_batch(&project)?;
+            record_project_sync_status(&db, &project, "syncing", None)?;
+            let cancel = guard.cancel_flag();
+            let repository = github_sync_project_repo_inner(&db, &session, project.clone(), None, None, None, cancel.clone()).await?;
+            let categories = github_sync_inner(&db, &session, project.clone(), cancel).await?;
+            drop(guard);
+            Ok::<_, AppError>(json!({"repository": repository, "categories": categories}))
+        }.await;
+        match result {
+            Ok(value) => {
+                record_project_sync_status(&db, &project, sync_result_status(&value), None)?;
+                results.push(json!({"project": project, "ok": true, "result": value}));
+            }
+            Err(error) => {
+                let status = sync_error_status(&error.code);
+                let _ = record_project_sync_status(&db, &project, status, Some(&error.message));
+                results.push(json!({"project": project, "ok": false, "status": status, "error": error.message}));
+            }
+        }
+    }
+    Ok(json!({
+        "results": results,
+        "cancelled": session.cancel_sync_all.load(Ordering::SeqCst)
+    }))
+}
+
+#[tauri::command]
+pub fn github_cancel_sync(
+    session: tauri::State<'_, Session>,
+    project: Option<String>,
+    all: Option<bool>,
+) -> AppResult<()> {
+    if all == Some(true) {
+        session.cancel_sync_all.store(true, Ordering::SeqCst);
+        if let Some(cancel) = session
+            .syncs
+            .lock()
+            .map_err(|_| err("Sesión no disponible."))?
+            .values()
+            .next()
+        {
+            cancel.store(true, Ordering::SeqCst);
+        }
+    }
+    if let Some(project) = project {
+        domain::id(&project)?;
+        if let Some(cancel) = session
+            .syncs
+            .lock()
+            .map_err(|_| err("Sesión no disponible."))?
+            .get(&project)
+        {
+            cancel.store(true, Ordering::SeqCst);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1954,6 +2320,92 @@ mod tests {
         );
         assert!(parse_commit_url("https://gitlab.com/a/b/commit/1234567").is_err());
         assert!(parse_commit_url("https://github.com/a/b/commit/xyz").is_err());
+    }
+
+    #[test]
+    fn sync_lock_remains_exclusive_after_cancel_until_guard_drops() {
+        let session = Session::default();
+        let guard = session.begin_sync("project").unwrap();
+        guard.cancel.store(true, Ordering::SeqCst);
+        assert!(session.begin_sync("project").is_err());
+        drop(guard);
+        assert!(session.begin_sync("project").is_ok());
+    }
+
+    #[test]
+    fn sync_lock_excludes_different_projects() {
+        let session = Session::default();
+        let guard = session.begin_sync("one").unwrap();
+        assert!(session.begin_sync("two").is_err());
+        drop(guard);
+        assert!(session.begin_sync("two").is_ok());
+    }
+
+    #[test]
+    fn sync_all_guard_excludes_another_batch_and_resets_cancellation() {
+        let session = Session::default();
+        let guard = session.begin_sync_all().unwrap();
+        session.cancel_sync_all.store(true, Ordering::SeqCst);
+        assert!(session.begin_sync_all().is_err());
+        drop(guard);
+        assert!(!session.cancel_sync_all.load(Ordering::SeqCst));
+        assert!(session.begin_sync_all().is_ok());
+    }
+
+    #[test]
+    fn cancellation_check_reports_cancelled_flag() {
+        let flag = AtomicBool::new(false);
+        assert!(check_cancel(&flag).is_ok());
+        flag.store(true, Ordering::SeqCst);
+        assert!(check_cancel(&flag).is_err());
+    }
+
+    #[test]
+    fn retries_only_transient_or_explicit_rate_limit_responses() {
+        assert_eq!(retry_delay(404, None, None, None, 0), None);
+        assert_eq!(retry_delay(403, None, Some(SystemTime::now()), Some(25), 0), None);
+        assert_eq!(retry_delay(403, None, Some(SystemTime::now()), Some(0), 0), Some(Duration::ZERO));
+        assert_eq!(retry_delay(403, Some(Duration::from_secs(3)), None, Some(10), 0), Some(Duration::from_secs(3)));
+        assert_eq!(retry_delay(429, None, None, None, 0), Some(Duration::from_secs(1)));
+        assert_eq!(retry_delay(503, None, None, None, MAX_RETRIES), None);
+        assert_eq!(retry_delay(429, parse_retry_after(Some("99999")), None, None, 0), Some(MAX_RETRY_WAIT));
+    }
+
+    #[test]
+    fn cache_page_upserts_preserve_unseen_remote_items() {
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE github_cache(id TEXT PRIMARY KEY,project_id TEXT,kind TEXT,remote_key TEXT,title TEXT,state TEXT,url TEXT,body TEXT,updated_at TEXT,UNIQUE(project_id,kind,remote_key));").unwrap();
+        conn.execute("INSERT INTO github_cache VALUES ('old','p','issues','owner/repo:1','Old title','','','','2026-01-01')", []).unwrap();
+        conn.execute("INSERT INTO github_cache VALUES ('keep','p','issues','owner/repo:2','Keep','','','','2026-01-01')", []).unwrap();
+        let tx = conn.transaction().unwrap();
+        let count = upsert_cache_items(&tx, "p", vec![
+            Item { kind: "issues".into(), key: "owner/repo:1".into(), title: "Updated title".into(), state: "closed".into(), url: String::new(), body: String::new(), updated: "2026-02-01".into() },
+        ]).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(conn.query_row("SELECT title FROM github_cache WHERE remote_key='owner/repo:1'", [], |r| r.get::<_, String>(0)).unwrap(), "Updated title");
+        assert_eq!(conn.query_row("SELECT count(*) FROM github_cache WHERE project_id='p'", [], |r| r.get::<_, i64>(0)).unwrap(), 2);
+    }
+
+    #[test]
+    fn sync_state_errors_keep_success_timestamp_and_etag() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE github_sync_state(id TEXT, project_id TEXT, resource_key TEXT, etag TEXT, last_synced_at TEXT, last_status TEXT, last_error TEXT, UNIQUE(project_id,resource_key));").unwrap();
+        upsert_sync_state(&conn, "p", "issues:page:1", Some("tag-v1"), "ok", None).unwrap();
+        let synced: String = conn.query_row("SELECT last_synced_at FROM github_sync_state WHERE project_id='p'", [], |r| r.get(0)).unwrap();
+        upsert_sync_state(&conn, "p", "issues:page:1", None, "error", Some("failed")).unwrap();
+        let (etag, after, status): (Option<String>, Option<String>, String) = conn.query_row(
+            "SELECT etag,last_synced_at,last_status FROM github_sync_state WHERE project_id='p'", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))
+        ).unwrap();
+        assert_eq!(etag.as_deref(), Some("tag-v1"));
+        assert_eq!(after.as_deref(), Some(synced.as_str()));
+        assert_eq!(status, "error");
+        upsert_sync_state(&conn, "p", "issues:page:1", Some("tag-v2"), "not_modified", None).unwrap();
+        let (etag, after): (Option<String>, Option<String>) = conn.query_row(
+            "SELECT etag,last_synced_at FROM github_sync_state WHERE project_id='p'", [], |r| Ok((r.get(0)?,r.get(1)?))
+        ).unwrap();
+        assert_eq!(etag.as_deref(), Some("tag-v2"));
+        assert!(after.unwrap() >= synced);
     }
 }
 
