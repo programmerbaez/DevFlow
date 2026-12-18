@@ -82,6 +82,8 @@ export function App() {
 
   const searchRef = useRef<HTMLInputElement>(null);
   const quickRef = useRef<HTMLDivElement>(null);
+  const quickTriggerRef = useRef<HTMLButtonElement>(null);
+  const quickOpenWithKeyboard = useRef<'first' | 'last' | null>(null);
   const restored = useRef(false);
   const autoSyncRunning = useRef(false);
   const navigate = useNavigate();
@@ -275,6 +277,15 @@ export function App() {
     };
     window.addEventListener('mousedown', onPointerDown);
     return () => window.removeEventListener('mousedown', onPointerDown);
+  }, [quick]);
+
+  useEffect(() => {
+    if (quick) {
+      const items = quickRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]');
+      if (items && quickOpenWithKeyboard.current === 'last') items.item(items.length - 1)?.focus();
+      else if (items && quickOpenWithKeyboard.current === 'first') items.item(0)?.focus();
+      quickOpenWithKeyboard.current = null;
+    }
   }, [quick]);
 
   const run = useCallback(
@@ -643,21 +654,69 @@ export function App() {
 
             <div className="quick" ref={quickRef}>
               <button
+                ref={quickTriggerRef}
                 type="button"
                 className="primary"
                 aria-label={t('Creación rápida', 'Quick create')}
                 aria-expanded={quick}
                 aria-haspopup="menu"
-                onClick={() => setQuick((v) => !v)}
+                aria-controls={quick ? 'quick-create-menu' : undefined}
+                onClick={() => {
+                  quickOpenWithKeyboard.current = null;
+                  setQuick((v) => !v);
+                }}
+                onKeyDown={(e) => {
+                  if (['ArrowDown', 'ArrowUp', 'Enter', ' '].includes(e.key)) {
+                    e.preventDefault();
+                    quickOpenWithKeyboard.current = e.key === 'ArrowUp' ? 'last' : 'first';
+                    setQuick(true);
+                  }
+                }}
               >
                 <Plus size={16} />
               </button>
               {quick && (
-                <div className="quick-menu" role="menu">
-                  <div className="quick-menu-label">{t('Crear rápido', 'Quick create')}</div>
+                <div
+                  id="quick-create-menu"
+                  className="quick-menu"
+                  role="menu"
+                  aria-labelledby="quick-create-menu-label"
+                  onBlur={(e) => {
+                    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setQuick(false);
+                  }}
+                >
+                  <div id="quick-create-menu-label" className="quick-menu-label">{t('Crear rápido', 'Quick create')}</div>
                   {(['tasks', 'projects', 'cycles', 'milestones', 'documents', 'workspaces'] as Table[]).map(
                     (table) => (
-                      <button key={table} role="menuitem" type="button" onClick={() => edit({ table })}>
+                      <button
+                        key={table}
+                        role="menuitem"
+                        type="button"
+                        onClick={() => {
+                          setQuick(false);
+                          edit({ table });
+                        }}
+                        onKeyDown={(e) => {
+                          const items = Array.from(
+                            quickRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [],
+                          );
+                          const index = items.indexOf(e.currentTarget);
+                          let next = -1;
+                          if (e.key === 'ArrowDown') next = (index + 1) % items.length;
+                          else if (e.key === 'ArrowUp') next = (index - 1 + items.length) % items.length;
+                          else if (e.key === 'Home') next = 0;
+                          else if (e.key === 'End') next = items.length - 1;
+                          else if (e.key === 'Escape') {
+                            e.preventDefault();
+                            setQuick(false);
+                            quickTriggerRef.current?.focus();
+                          }
+                          if (next >= 0) {
+                            e.preventDefault();
+                            items[next]?.focus();
+                          }
+                        }}
+                      >
                         <Plus size={14} aria-hidden="true" />
                         <span>{word(table)}</span>
                         {(table === 'tasks' || table === 'projects') && (

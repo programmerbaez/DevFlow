@@ -281,6 +281,7 @@ h3 {
   letter-spacing: 0;
   font-weight: 550;
   width: 100%;
+  min-height: 32px;
   padding: 5px 8px;
   background: var(--panel-subtle);
   border-color: transparent;
@@ -575,7 +576,11 @@ h3 {
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-md);
   z-index: 25;
-  min-width: 210px;
+  min-width: min(210px, calc(100vw - 24px));
+  max-width: min(320px, calc(100vw - 24px));
+  max-height: min(70vh, 480px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 6px;
   display: grid;
   gap: 2px;
@@ -853,6 +858,14 @@ textarea {
   transition: border-color 130ms var(--ease), box-shadow 130ms var(--ease);
 }
 
+select {
+  min-height: 34px;
+  background-color: var(--panel);
+  color: hsl(var(--foreground));
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 input:not([type="checkbox"]):hover:not(:disabled),
 select:hover:not(:disabled),
 textarea:hover:not(:disabled) {
@@ -968,10 +981,25 @@ textarea {
   margin-bottom: 0;
 }
 
+.project-card > .spread strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.project-card > p {
+  overflow-wrap: anywhere;
+}
+
 .module-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
+}
+
+.project-meta {
+  display: block;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
 }
 
 .two-col {
@@ -1815,6 +1843,7 @@ button.metric:hover {
 
 .kanban-card select {
   font-size: 11.5px;
+  min-height: 30px;
   padding: 4px 7px;
   background: var(--panel-subtle);
   max-width: 100%;

@@ -2,6 +2,7 @@
 
 ## Cambios sin publicar
 
+- Selectores más legibles en temas claro/oscuro, menú rápido con navegación de teclado y límites de viewport; catálogo de proyectos con vista persistente, lenguaje, actividad, tareas y estado de sincronización.
 - Sincronización GitHub configurable (manual, al abrir o periódica), ETag por página para recursos, cola global serial, reintentos cancelables y estados persistentes; conserva caché/relaciones cuando recursos remotos dejan de estar disponibles. La validación real con GitHub y aceptación end-to-end siguen pendientes.
 - Integración GitHub: consulta paginada de repositorios de la cuenta, filtros por texto/propietario/lenguaje/visibilidad e importación múltiple como proyectos locales con rama y commits iniciales; permite reintentar fallos y reconoce repositorios ya importados. Las incidencias y otros recursos siguen sincronizándose por separado.
 - Almacenamiento persistente en carpetas DevFlow por plataforma, migración SQLite no destructiva con respaldo e integridad verificada, y restauración de sesión GitHub en segundo plano al iniciar.

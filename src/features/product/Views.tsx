@@ -460,13 +460,16 @@ export function Projects() {
   const [q, setQ] = useState('');
   const [status, setStatus] = useState('');
   const [sort, setSort] = useState('recent');
-  const [grid, setGrid] = useState(true);
+  const [grid, setGrid] = useState(c.data.settings.projects_view !== 'list');
+  useEffect(() => {
+    setGrid(c.data.settings.projects_view !== 'list');
+  }, [c.data.settings.projects_view]);
 
   const list = c.projects
     .filter(
       (p) =>
         (!status || p.status === status) &&
-        (!q || `${p.name} ${p.prefix} ${p.description}`.toLowerCase().includes(q.toLowerCase())),
+        (!q || `${p.name} ${p.prefix} ${p.description} ${text(c.data.github_repositories.find((r) => r.project_id === p.id), 'language')}`.toLowerCase().includes(q.toLowerCase())),
     )
     .sort((a, b) => {
       if (sort === 'name') return text(a, 'name').localeCompare(text(b, 'name'));
@@ -499,7 +502,7 @@ export function Projects() {
       <div className="filter-panel">
         <div className="toolbar">
           <input
-            placeholder={c.t('Buscar por nombre, prefijo o descripción…', 'Search by name, prefix or description…')}
+            placeholder={c.t('Buscar nombre, prefijo, descripción o lenguaje…', 'Search name, prefix, description or language…')}
             value={q}
             onChange={(e) => setQ(e.target.value)}
           />
@@ -520,7 +523,7 @@ export function Projects() {
             <button
               type="button"
               className={grid ? 'active' : ''}
-              onClick={() => setGrid(true)}
+              onClick={() => { setGrid(true); void c.set('projects_view', 'grid'); }}
               aria-label={c.t('Cuadrícula', 'Grid')}
             >
               <LayoutGrid size={15} />
@@ -528,7 +531,7 @@ export function Projects() {
             <button
               type="button"
               className={!grid ? 'active' : ''}
-              onClick={() => setGrid(false)}
+              onClick={() => { setGrid(false); void c.set('projects_view', 'list'); }}
               aria-label={c.t('Lista', 'List')}
             >
               <List size={15} />
@@ -540,8 +543,18 @@ export function Projects() {
       <div className={grid ? 'module-grid' : 'record-list'}>
         {list.map((p) => {
           const isCurrent = c.project?.id === p.id;
+          const repo = c.data.github_repositories.find((row) => row.project_id === p.id);
+          const syncRows = c.data.github_sync_state.filter((row) => row.project_id === p.id);
+          const syncStatus = ['syncing', 'auth_required', 'error', 'offline', 'partial', 'changes_available', 'ok', 'not_modified']
+            .find((value) => syncRows.some((row) => text(row, 'last_status') === value));
+          const lastSync = [...syncRows.map((row) => text(row, 'last_synced_at')), text(repo, 'last_synced_at')]
+            .filter(Boolean)
+            .sort()
+            .slice(-1)[0];
+          const projectTasks = c.data.tasks.filter((t) => t.project_id === p.id);
+          const updatedAt = text(p, 'updated_at');
           return (
-            <article className={`module ${isCurrent ? 'project-card-selectable selected' : ''}`} key={p.id}>
+            <article className={`module project-card ${isCurrent ? 'project-card-selectable selected' : ''}`} key={p.id}>
               <div className="spread">
                 <strong style={{ display: 'inline-flex', alignItems: 'center' }}>
                   <span className="color-dot" style={{ background: text(p, 'color') }} />
@@ -570,11 +583,12 @@ export function Projects() {
                     GitHub
                   </span>
                 )}
+                {text(repo, 'language') && <span className="pill">{text(repo, 'language')}</span>}
               </div>
 
               {(() => {
                 const stats = projectProgress(
-                  c.data.tasks.filter((t) => t.project_id === p.id),
+                  projectTasks,
                   c.data.project_columns.filter((column) => column.project_id === p.id && !column.archived_at),
                 );
                 return (
@@ -586,11 +600,24 @@ export function Projects() {
                         {stats.percent == null ? '' : ` · ${stats.percent}%`}
                       </small>
                     </div>
-                    <div className="progress-track" role="progressbar" aria-valuenow={stats.percent ?? 0} aria-valuemin={0} aria-valuemax={100}>
+                    <div className="progress-track" role="progressbar" aria-label={c.t('Progreso de tareas', 'Task progress')} aria-valuenow={stats.percent ?? 0} aria-valuemin={0} aria-valuemax={100}>
                       <div className="progress-fill" style={{ width: `${stats.percent ?? 0}%` }} />
                     </div>
                     <small className="muted">
                       {stats.pending} {c.t('pendientes', 'pending')} · {stats.active} {c.t('activas', 'active')} · {stats.done} {c.t('completadas', 'completed')} · {stats.cancelled} {c.t('canceladas', 'cancelled')}
+                    </small>
+                    <small className="muted project-meta" title={updatedAt}>
+                      {c.t('Actividad', 'Activity')}: {updatedAt.slice(0, 10) || '—'} · {projectTasks.length} {c.t('tareas', 'tasks')}
+                    </small>
+                    <small className="muted project-meta" title={syncRows.map((row) => text(row, 'last_error')).filter(Boolean).join('\n')}>
+                      {syncStatus === 'syncing' ? c.t('Sincronizando', 'Syncing')
+                        : syncStatus === 'auth_required' ? c.t('Autenticación requerida', 'Authentication required')
+                          : syncStatus === 'offline' ? c.t('Sin conexión', 'Offline')
+                            : syncStatus === 'error' || syncStatus === 'partial' ? c.t('Error de sincronización', 'Sync error')
+                              : syncStatus === 'changes_available' ? c.t('Cambios disponibles', 'Changes available')
+                                : syncStatus ? c.t('Sincronizado', 'Synced')
+                                  : p.repository_url ? c.t('Pendiente de sincronización', 'Sync pending') : c.t('Proyecto local', 'Local project')}
+                      {lastSync ? ` · ${lastSync.slice(0, 10)}` : ''}
                     </small>
                   </div>
                 );
