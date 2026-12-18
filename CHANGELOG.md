@@ -2,6 +2,7 @@
 
 ## Cambios sin publicar
 
+- Architecture: grafo estructural local derivado de la Wiki cacheada; proveedores externos no configurados y no disponibles en DevFlow.
 - DevFlow Wiki contextual por proyecto: análisis estático acotado de carpetas locales o repositorios GitHub vinculados en una revisión fijada, generaciones SQLite versionadas, progreso/cancelación, navegación, búsqueda, árbol y exportación Markdown offline. Detecciones de rutas, frameworks y arquitectura son heurísticas; no sustituye revisión manual ni ejecuta código analizado.
 - Selectores más legibles en temas claro/oscuro, menú rápido con navegación de teclado y límites de viewport; catálogo de proyectos con vista persistente, lenguaje, actividad, tareas y estado de sincronización.
 - Sincronización GitHub configurable (manual, al abrir o periódica), ETag por página para recursos, cola global serial, reintentos cancelables y estados persistentes; conserva caché/relaciones cuando recursos remotos dejan de estar disponibles. La validación real con GitHub y aceptación end-to-end siguen pendientes.
@@ -25,6 +26,10 @@
 - DnD nativo reforzado con autodesplazamiento, cancelación Escape y alternativas accesibles para mover tarjetas/columnas; no se añadió biblioteca de arrastre.
 - Pruebas SQL adicionales, pruebas de integración Rust y Vitest; documentación y scripts.
 - Sin compilación nativa certificada, lockfiles resueltos ni instaladores.
+
+## Propuesta 1.1.0 (no publicada)
+
+- Candidato de alcance: Wiki y grafo Architecture local derivado de su generación cacheada. La versión no implica aceptación ni fecha de entrega.
 
 ## 0.1.0 — etapas 01 y 02
 

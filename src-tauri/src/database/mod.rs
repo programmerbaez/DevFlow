@@ -6,13 +6,14 @@ use std::{
     time::Duration,
 };
 
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 7;
 const INITIAL: &str = include_str!("../../migrations/001_initial.sql");
 const SECOND: &str = include_str!("../../migrations/002_productivity.sql");
 const THIRD: &str = include_str!("../../migrations/003_dynamic_boards_github.sql");
 const FOURTH: &str = include_str!("../../migrations/004_github_repo_import.sql");
 const FIFTH: &str = include_str!("../../migrations/005_wiki.sql");
 const SIXTH: &str = include_str!("../../migrations/006_wiki_runs.sql");
+const SEVENTH: &str = include_str!("../../migrations/007_architecture.sql");
 
 /// Selects DevFlow's stable product directory and imports the previous Tauri
 /// location once, without removing or replacing either database.
@@ -239,7 +240,7 @@ fn migrate(conn: &mut Connection, path: &Path) -> AppResult<()> {
             tx.execute_batch(INITIAL)?;
             tx.execute("INSERT INTO schema_migrations(version) VALUES (1)", [])?;
         }
-        [1] | [1, 2] | [1, 2, 3] | [1, 2, 3, 4] | [1, 2, 3, 4, 5] | [1, 2, 3, 4, 5, 6] => {}
+        [1] | [1, 2] | [1, 2, 3] | [1, 2, 3, 4] | [1, 2, 3, 4, 5] | [1, 2, 3, 4, 5, 6] | [1, 2, 3, 4, 5, 6, 7] => {}
         _ => {
             return Err(AppError::new(
                 "schema_version",
@@ -289,6 +290,13 @@ fn migrate(conn: &mut Connection, path: &Path) -> AppResult<()> {
         tx6.execute_batch(SIXTH)?;
         tx6.execute("INSERT INTO schema_migrations(version) VALUES (6)", [])?;
         tx6.commit()?;
+    }
+    let has_v7 = conn.query_row("SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=7)", [], |r| r.get::<_, bool>(0))?;
+    if !has_v7 {
+        let tx7 = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx7.execute_batch(SEVENTH)?;
+        tx7.execute("INSERT INTO schema_migrations(version) VALUES (7)", [])?;
+        tx7.commit()?;
     }
     Ok(())
 }

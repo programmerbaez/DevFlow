@@ -1,5 +1,29 @@
 # Verificación de la entrega 1.0.0
 
+## Matriz de evidencia de seis etapas
+
+| Etapa/área | Evidencia inspeccionada | Límite / aceptación pendiente |
+|---|---|---|
+| Fundamentos y persistencia | Documentación de entrega y resultados anteriores | No se repitieron aquí; no equivalen a instalación limpia |
+| UI y dominio | Código/documentación de alcance | Sin aceptación visual, teclado ni recorrido nativo independiente |
+| Integraciones GitHub | Descripción de código y documentación | No se probaron solicitudes reales, OAuth ni repos privados en esta auditoría |
+| Wiki | Implementación descrita y resultados automatizados previos | Heurística; sin WebView, red real/cancelación de producción ni semántica completa |
+| Architecture | `src-tauri/src/architecture.rs`, `Architecture.tsx`; tests Rust y verificaciones abajo | Grafo estructural desde Wiki activa; imports/calls no detectados por Wiki y se informan como no disponibles. Sin validación visual/Tauri nativa |
+| Distribución/plataformas | Requisitos y scripts documentados | No se afirma prueba nativa, Monterey, Windows, ARM, empaquetado ni firma |
+
+### Resultados ejecutados para esta actualización
+
+- `npm run check` — correcto, TypeScript y ESLint.
+- `npm test` — correcto: 9 pruebas Vitest.
+- `npm run build:web` — correcto: 1846 módulos; bundle JavaScript 536,61 kB, aviso por superar 500 kB.
+- `python3 tests/test_product_schema.py -v` — correcto: 24 pruebas.
+- `cargo test --locked --lib architecture::tests` — correcto: 1 prueba de escape Mermaid.
+- `cargo check --locked` — correcto; un aviso existente por `Run.files` sin uso.
+- `cargo test --locked` — correcto: 31 pruebas en 5 suites.
+- `rustfmt --edition 2021 src/architecture.rs` — aplicado al módulo nuevo; `git diff --check` correcto.
+
+Architecture lee la generación Wiki activa, cachea por proyecto/revisión/engine y construye relaciones estructurales. La vista ofrece búsqueda, filtro por tipo, selección, zoom, desplazamiento, pantalla completa y exportación Mermaid/SVG/PNG. Los proveedores DeepWiki-Open/GitDiagram están no configurados/no disponibles; no hay cliente MCP en DevFlow y no se envían fuentes.
+
 ## Resultados ejecutados
 
 En el entorno de desarrollo actual:
@@ -12,6 +36,12 @@ En el entorno de desarrollo actual:
 - `cargo test --locked` — correcto: 30 pruebas en 5 suites.
 - `cargo test --locked --lib wiki::tests` — correcto: 5 pruebas de Wiki, incluida conservación de generación activa si falla la publicación.
 - `git diff --check` — correcto.
+
+## Architecture (alcance y límites)
+
+El grafo usa la Wiki cacheada sin volver a leer ni enviar el código fuente. Confirma pertenencia de directorios, archivos, lenguaje y símbolos según el índice Wiki. Imports, llamadas, endpoints y flujos de datos no se deducen y permanecen explícitamente no disponibles. El caché se separa por proyecto, revisión y versión del motor; si no existe Wiki activa, se solicita generarla primero.
+
+La exportación del grafo se verifica en código, pero no se probó en un navegador/Tauri nativo. DeepWiki-Open y GitDiagram no tienen adaptadores funcionales en DevFlow: no se envía información a esos servicios. Persisten pendientes pruebas de aislamiento/cache de Architecture, uso con WebView real y validación manual de accesibilidad/interacción.
 
 ## Wiki (validación limitada)
 

@@ -1,5 +1,11 @@
 # Roadmap — candidata 1.0.0
 
+## Auditoría de seis etapas y propuesta 1.1.0
+
+Las etapas Wiki y Architecture están presentes en código; no equivalen a aceptación. Wiki: pruebas automatizadas previas reportadas abajo, con límites heurísticos y sin WebView/red real. Architecture: grafo sólo de proyecto/directorio/archivo/símbolo desde Wiki activa, cacheado por revisión; imports y calls expresamente no disponibles. DeepWiki-Open (MIT) documenta autohospedaje Docker/Helm, sin API pública/MCP estable documentada; GitDiagram (MIT) documenta MCP público hospedado y `/owner/repo.md`, pero DevFlow carece de cliente MCP y no se verificó soporte de repos privados. Ambos proveedores están indisponibles/no configurados en DevFlow; no se envía código fuente. Ver `docs/ARQUITECTURA.md` y matriz `docs/VERIFICACION.md`.
+
+Propuesta no garantizada: **1.1.0** para consolidar la Wiki/Architecture local, sujeto a completar aceptación pendiente; no es release ni promesa de fecha.
+
 | Área | Código incluido | Estado de validación |
 |---|---|---|
 | Fundamentos y entorno | Tauri, React, TypeScript, scripts | Sintaxis; compilación pendiente |

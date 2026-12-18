@@ -36,20 +36,21 @@ struct Runs(Mutex<HashMap<String, Run>>);
 static RUNS: OnceLock<Runs> = OnceLock::new();
 
 #[derive(Serialize, Deserialize, Clone)]
-pub struct Symbol { name: String, kind: String, line: usize }
+pub struct Symbol { pub(crate) name: String, pub(crate) kind: String, pub(crate) line: usize }
 #[derive(Serialize, Deserialize, Clone)]
-pub struct TreeFile { path: String, language: String, symbols: Vec<Symbol>, #[serde(skip)] source_text: String }
+pub struct TreeFile { pub(crate) path: String, pub(crate) language: String, pub(crate) symbols: Vec<Symbol>, #[serde(skip)] source_text: String }
 #[derive(Serialize, Deserialize, Clone)]
-pub struct Generation { id: String, revision: String, generated_at: String, analyzer_version: String, files_processed: usize, markdown: String, tree: Vec<TreeFile>, errors: Vec<String>, limitations: Vec<String> }
+pub struct Generation { id: String, pub(crate) revision: String, generated_at: String, analyzer_version: String, files_processed: usize, markdown: String, pub(crate) tree: Vec<TreeFile>, errors: Vec<String>, limitations: Vec<String> }
 #[derive(Serialize)]
 pub struct Progress { files_processed: usize, files_total: Option<usize> }
 #[derive(Serialize)]
 pub struct State { source: Option<serde_json::Value>, status: String, progress: Progress, stale: bool, current: Option<Generation>, error: Option<String> }
 
-fn scope(db: &Database, p: &str) -> AppResult<()> {
+pub(crate) fn scope_project(db: &Database, p: &str) -> AppResult<()> {
     domain::id(p)?;
     db.with_connection(|c| if c.query_row("SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1)", [p], |r| r.get::<_, bool>(0))? { Ok(()) } else { Err(err("Proyecto inexistente.")) })
 }
+fn scope(db: &Database, p: &str) -> AppResult<()> { scope_project(db,p) }
 fn excluded(p: &Path) -> bool {
     if p.components().any(|c| EXCLUDED_DIRS.contains(&c.as_os_str().to_string_lossy().as_ref())) { return true; }
     let name = p.file_name().and_then(|x| x.to_str()).unwrap_or("");

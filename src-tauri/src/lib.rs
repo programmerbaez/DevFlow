@@ -1,4 +1,5 @@
 mod commands;
+pub mod architecture;
 pub mod database;
 pub mod domain;
 pub mod errors;
@@ -75,6 +76,8 @@ pub fn run() -> tauri::Result<()> {
             wiki::wiki_get_state,
             wiki::wiki_generate,
             wiki::wiki_cancel
+            ,architecture::architecture_get,
+            architecture::architecture_generate
         ])
         .run(tauri::generate_context!())
 }

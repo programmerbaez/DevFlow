@@ -19,6 +19,7 @@ Centro de gestión de proyectos de software local-first, gratuito y de código a
 - Selección e importación de repositorios GitHub de forma múltiple: los repositorios seleccionados crean proyectos locales independientes en el espacio de trabajo activo; los ya importados se identifican y no se duplican.
 - Automatizaciones locales: al entrar una tarea a un estado, asignar una prioridad; reglas activables por proyecto.
 - Preferencias persistentes (tema, acento, idioma, selección, barra lateral, última vista), respaldo/restauración de SQLite y exportación/importación de espacios como copias independientes.
+- Architecture genera desde la Wiki activa un grafo estático de proyecto, directorios, archivos y símbolos, cacheado por revisión; no infiere relaciones de importación ni llamadas. Véase `docs/ARQUITECTURA.md`.
 
 ## Requisitos de desarrollo
 
@@ -121,4 +122,4 @@ La restauración de una copia requiere que el esquema coincida con la versión a
 
 ## Documentación
 
-`AGENTS.md` · `STRUCTURE.md` · `ROADMAP.md` · `CHANGELOG.md` · `SECURITY.md` · `PRIVACIDAD.md` · `CONTRIBUTING.md` · `docs/VERIFICACION.md` · `docs/SQLITE.md` · `docs/GITHUB_INTEGRATION.md` · `docs/GITHUB_OAUTH_SETUP.md`.
+`AGENTS.md` · `STRUCTURE.md` · `ROADMAP.md` · `CHANGELOG.md` · `SECURITY.md` · `PRIVACIDAD.md` · `CONTRIBUTING.md` · `docs/ARQUITECTURA.md` · `docs/VERIFICACION.md` · `docs/SQLITE.md` · `docs/GITHUB_INTEGRATION.md` · `docs/GITHUB_OAUTH_SETUP.md`.
