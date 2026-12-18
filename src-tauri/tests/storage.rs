@@ -13,7 +13,7 @@ fn persistence_and_sequences() {
     {
         let db = Database::open(&temp.path()).unwrap();
         let info = services::info(&db).unwrap();
-        assert_eq!(info.schema_version,2); assert!(info.foreign_keys); assert_eq!(info.journal_mode,"wal");
+        assert_eq!(info.schema_version,3); assert!(info.foreign_keys); assert_eq!(info.journal_mode,"wal");
         let w = services::create_workspace(&db," Development ").unwrap();
         assert_eq!(w.name,"Development");
         let p = services::create_project(&db,&w.id,"DevFlow","dev").unwrap();

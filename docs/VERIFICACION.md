@@ -12,6 +12,14 @@ En el entorno de desarrollo actual:
 - `cargo test --locked` — correcto: 11 pruebas en 5 suites.
 - `git diff --check` — correcto.
 
+## Cambios de almacenamiento (pendientes de repetir en esta revisión)
+
+- La ruta de producción ahora se elige explícitamente por plataforma; probar en macOS `~/Library/Application Support/DevFlow/` y Windows `%LOCALAPPDATA%\DevFlow\`.
+- La primera migración desde el directorio anterior conserva origen y respaldo, verifica integridad y rechaza conflicto si ya existe la base nueva.
+- `cargo test --locked --lib storage_tests` — correcto (1 prueba de copia, verificación, conservación del origen y conflicto).
+- `cargo test --locked --test storage` — correcto (3 pruebas).
+- `cargo check --locked` — correcto. Aún falta validación nativa en Windows/Monterey y cobertura de selección de rutas por plataforma.
+
 No se ejecutó la app en un WebView nativo. Por ello las rutas visuales, interacción real de puntero/teclado, arrastre entre panel y tarjetas, persistencia al reiniciar y operación offline deben validarse manualmente en Tauri con una base de prueba. Tampoco se probaron credenciales ni solicitudes reales a GitHub, compilación nativa Monterey Intel/Apple Silicon, cargo-xwin, Windows, firma o empaquetado.
 
 ## Lista de aceptación para el equipo de destino

@@ -43,7 +43,7 @@ npm run dev
 
 `npm run dev` abre la aplicación nativa de Tauri; espera el tiempo de la primera compilación. Si tienes un `package-lock.json` validado, prefiere `npm ci`. La versión web (`npm run dev:web`) no tiene acceso al backend SQLite; no es una aplicación alternativa funcional en el navegador.
 
-La primera ejecución genera la base de datos en la carpeta de datos de aplicación del sistema operativo. No borres ni reemplaces esa base de datos si falla la compilación.
+La primera ejecución genera la base de datos en `~/Library/Application Support/DevFlow/` (macOS) o `%LOCALAPPDATA%\DevFlow\` (Windows). No borres ni reemplaces esa base de datos si falla la compilación. Si se detecta una base anterior, se copia y verifica antes de abrirla; el original y una copia preventiva se conservan junto al origen. Si existe una base en ambas ubicaciones, la aplicación informa el conflicto sin sobrescribirlas.
 
 ## Comprobaciones
 
@@ -92,7 +92,7 @@ Los paquetes no están firmados/notarizados en esta entrega. Para una distribuci
 
 1. Crea o selecciona un proyecto local.
 2. En Integraciones, introduce `owner/repository`, una URL HTTPS de GitHub o una URL SSH válida.
-3. Pulsa **Continuar con GitHub** y autoriza en el navegador predeterminado. No necesitas crear un token personal. La sesión puede guardarse opcionalmente en Keychain/Credential Manager.
+3. Pulsa **Continuar con GitHub** y autoriza en el navegador predeterminado. No necesitas crear un token personal. Si eliges recordar la sesión, se guarda en Keychain/Credential Manager y se valida al iniciar en segundo plano; la comprobación requiere conexión, pero no bloquea los datos locales.
 4. La autorización de cuenta no instala la GitHub App ni concede acceso automáticamente a repositorios privados; la instalación y selección de repositorios son independientes.
 5. Sincroniza manualmente. La aplicación conserva la caché en SQLite. Importa una incidencia; si ya existe la tarea vinculada, puedes actualizarla explícitamente desde la caché.
 6. Para GitHub Projects v2, selecciona propietario, tipo (usuario/organización) y número del tablero. La cuenta/token debe tener los permisos de Projects pertinentes.
@@ -101,7 +101,7 @@ La integración no modifica repositorios, no hace push y no publica cambios remo
 
 ## Datos, respaldo e intercambio
 
-Ruta prevista en macOS: `~/Library/Application Support/com.andresbaez.devflow/devflow.sqlite3`. La ubicación exacta se muestra en Configuración. SQLite está incluido mediante `rusqlite` y usa WAL. La migración 002 conserva datos del esquema 001. No muevas solo el archivo principal mientras la aplicación esté abierta; crea una copia mediante Configuración.
+La base SQLite está en `~/Library/Application Support/DevFlow/devflow.sqlite3` (macOS) o `%LOCALAPPDATA%\DevFlow\devflow.sqlite3` (Windows). La ubicación exacta se muestra en Configuración. SQLite usa WAL. La importación desde el directorio anterior crea respaldo preventivo, comprueba integridad y conserva intactos los archivos de origen. No muevas solo el archivo principal mientras la aplicación esté abierta; crea una copia mediante Configuración.
 
 La restauración de una copia requiere que el esquema coincida con la versión actual y crea antes un respaldo preventivo. Los respaldos están en la subcarpeta `backups`. En `exports` se guardan paquetes JSON de espacios de trabajo: la importación crea un espacio independiente, remapea las referencias y no modifica los espacios existentes. No incluye caché GitHub ni token. El límite es 10 MB por paquete. Los datos no están cifrados; comparte únicamente información autorizada.
 

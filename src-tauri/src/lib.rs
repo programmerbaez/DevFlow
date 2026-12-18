@@ -13,7 +13,7 @@ pub fn run() -> tauri::Result<()> {
     tauri::Builder::default()
         .manage(github::Session::default())
         .setup(|app| {
-            let path = app.path().app_data_dir()?.join("devflow.sqlite3");
+            let path = database::storage_path(app.path().app_data_dir()?.as_path())?;
             let db = database::Database::deferred(&path);
             app.manage(db);
             Ok(())

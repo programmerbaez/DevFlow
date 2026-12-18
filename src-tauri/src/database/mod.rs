@@ -11,6 +11,123 @@ const INITIAL: &str = include_str!("../../migrations/001_initial.sql");
 const SECOND: &str = include_str!("../../migrations/002_productivity.sql");
 const THIRD: &str = include_str!("../../migrations/003_dynamic_boards_github.sql");
 
+/// Selects DevFlow's stable product directory and imports the previous Tauri
+/// location once, without removing or replacing either database.
+pub fn storage_path(tauri_data_dir: &Path) -> AppResult<PathBuf> {
+    let base = if cfg!(target_os = "macos") {
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .map(|home| home.join("Library/Application Support/DevFlow"))
+            .ok_or_else(|| {
+                AppError::new("storage_path", "No se pudo resolver el directorio personal.")
+            })?
+    } else if cfg!(target_os = "windows") {
+        std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .map(|local| local.join("DevFlow"))
+            .ok_or_else(|| AppError::new("storage_path", "No se pudo resolver LOCALAPPDATA."))?
+    } else {
+        tauri_data_dir.to_path_buf()
+    };
+    std::fs::create_dir_all(&base)?;
+    let target = base.join("devflow.sqlite3");
+    #[cfg(target_os = "macos")]
+    let legacy = std::env::var_os("HOME").map(|home| {
+        PathBuf::from(home).join("Library/Application Support/com.andresbaez.devflow/devflow.sqlite3")
+    });
+    #[cfg(target_os = "windows")]
+    let legacy = std::env::var_os("LOCALAPPDATA")
+        .map(|local| PathBuf::from(local).join("com.andresbaez.devflow/devflow.sqlite3"));
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let legacy: Option<PathBuf> = None;
+    if let Some(old) = legacy.filter(|path| path.is_file()) {
+        if target.exists() {
+            return Err(AppError::new("storage_conflict", "Existen bases de datos antigua y nueva; no se sobrescribirá ninguna."));
+        }
+        migrate_legacy_database(&old, &target)?;
+    }
+    for dir in ["settings", "projects", "exports", "logs"] {
+        std::fs::create_dir_all(base.join(dir))?;
+    }
+    Ok(target)
+}
+
+fn migrate_legacy_database(source: &Path, target: &Path) -> AppResult<()> {
+    if target.exists() {
+        return Err(AppError::new(
+            "storage_conflict",
+            "Ya existe una base de destino; no se sobrescribirá.",
+        ));
+    }
+    let target_parent = target
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(target_parent)?;
+    std::fs::create_dir_all(target_parent.join("backups"))?;
+    let source_conn = Connection::open(source)?;
+    let integrity: String = source_conn.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+    if integrity != "ok" {
+        return Err(AppError::new("storage_integrity", "La base antigua no supera la comprobación de integridad."));
+    }
+    let backup = target_parent.join(format!(
+        "devflow-legacy-backup-{}.sqlite3",
+        uuid::Uuid::new_v4()
+    ));
+    let mut backup_conn = Connection::open(&backup)?;
+    {
+        let backup_api = rusqlite::backup::Backup::new(&source_conn, &mut backup_conn)?;
+        backup_api.run_to_completion(100, Duration::from_millis(10), None)?;
+    }
+    let staging = target.with_extension(format!("migration-{}.sqlite3", uuid::Uuid::new_v4()));
+    std::fs::copy(&backup, &staging)?;
+    let verify = Connection::open(&staging)?;
+    let checked: String = verify.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+    let old_projects: i64 = source_conn.query_row("SELECT count(*) FROM projects", [], |row| row.get(0))?;
+    let new_projects: i64 = verify.query_row("SELECT count(*) FROM projects", [], |row| row.get(0))?;
+    drop(verify);
+    drop(backup_conn);
+    if checked != "ok" || old_projects != new_projects {
+        let _ = std::fs::remove_file(&staging);
+        return Err(AppError::new("storage_verification", "La copia de la base antigua no pasó la verificación."));
+    }
+    std::fs::rename(&staging, target)?;
+    // Keep the backup beside the new database as recovery evidence.
+    Ok(())
+}
+
+#[cfg(test)]
+mod storage_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_copy_keeps_source_and_refuses_existing_target() {
+        let root = std::env::temp_dir().join(format!("devflow-migration-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let source = root.join("legacy.sqlite3");
+        let target = root.join("new").join("devflow.sqlite3");
+        let old = Database::open(&source).unwrap();
+        old.with_connection(|conn| {
+            conn.execute("INSERT INTO workspaces(id,name) VALUES ('test-workspace','Test')", [])?;
+            conn.execute("INSERT INTO projects(id,workspace_id,name,prefix) VALUES ('test-project','test-workspace','Project','TEST')", [])?;
+            conn.execute("INSERT INTO app_settings(key,value) VALUES ('theme','dark')", [])?;
+            Ok(())
+        }).unwrap();
+        drop(old);
+
+        migrate_legacy_database(&source, &target).unwrap();
+        assert!(source.exists());
+        let migrated = Connection::open(&target).unwrap();
+        assert_eq!(migrated.query_row("SELECT count(*) FROM projects", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+        assert_eq!(migrated.query_row("SELECT value FROM app_settings WHERE key='theme'", [], |r| r.get::<_, String>(0)).unwrap(), "dark");
+        assert_eq!(migrated.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0)).unwrap(), "ok");
+        drop(migrated);
+        assert!(migrate_legacy_database(&source, &target).is_err());
+        assert!(source.exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
 pub struct Database {
     connection: Mutex<Option<Connection>>,
     path: PathBuf,

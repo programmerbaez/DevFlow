@@ -147,6 +147,9 @@ export function App() {
 
   const initialize = useCallback(async () => {
     setInitialError('');
+    void api<{ login: string } | null>('github_oauth_restore').then((account) => {
+      if (account) setLogin(account.login);
+    }).catch(() => undefined);
     try {
       await refresh();
       setLoaded(true);
