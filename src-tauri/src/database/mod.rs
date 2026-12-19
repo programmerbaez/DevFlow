@@ -16,19 +16,36 @@ const SIXTH: &str = include_str!("../../migrations/006_wiki_runs.sql");
 const SEVENTH: &str = include_str!("../../migrations/007_architecture.sql");
 
 /// Selects DevFlow's stable product directory and imports the previous Tauri
-/// location once, without removing or replacing either database.
+/// location once, without removing either database.
 pub fn storage_path(tauri_data_dir: &Path) -> AppResult<PathBuf> {
     let base = if cfg!(target_os = "macos") {
-        std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .map(|home| home.join("Library/Application Support/DevFlow"))
+        tauri_data_dir
+            .parent()
+            .and_then(Path::parent)
+            .map(Path::to_path_buf)
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .map(PathBuf::from)
+                    .map(|home| home.join("Library/Application Support"))
+            })
+            .map(|parent| parent.join("DevFlow"))
             .ok_or_else(|| {
-                AppError::new("storage_path", "No se pudo resolver el directorio personal.")
+                AppError::new(
+                    "storage_path",
+                    "No se pudo resolver el directorio personal.",
+                )
             })?
     } else if cfg!(target_os = "windows") {
         std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
             .map(|local| local.join("DevFlow"))
+            .or_else(|| {
+                tauri_data_dir
+                    .parent()
+                    .and_then(Path::parent)
+                    .map(Path::to_path_buf)
+                    .map(|roaming| roaming.parent().unwrap_or(&roaming).join("Local/DevFlow"))
+            })
             .ok_or_else(|| AppError::new("storage_path", "No se pudo resolver LOCALAPPDATA."))?
     } else {
         tauri_data_dir.to_path_buf()
@@ -36,19 +53,61 @@ pub fn storage_path(tauri_data_dir: &Path) -> AppResult<PathBuf> {
     std::fs::create_dir_all(&base)?;
     let target = base.join("devflow.sqlite3");
     #[cfg(target_os = "macos")]
-    let legacy = std::env::var_os("HOME").map(|home| {
-        PathBuf::from(home).join("Library/Application Support/com.andresbaez.devflow/devflow.sqlite3")
-    });
+    let legacy = tauri_data_dir.join("devflow.sqlite3");
     #[cfg(target_os = "windows")]
-    let legacy = std::env::var_os("LOCALAPPDATA")
-        .map(|local| PathBuf::from(local).join("com.andresbaez.devflow/devflow.sqlite3"));
+    let legacy_candidates = {
+        let mut paths = vec![tauri_data_dir.join("devflow.sqlite3")];
+        if let Some(roaming) = std::env::var_os("APPDATA") {
+            paths.push(PathBuf::from(roaming).join("com.andresbaez.devflow/devflow.sqlite3"));
+        }
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            paths.push(PathBuf::from(local).join("com.andresbaez.devflow/devflow.sqlite3"));
+        }
+        paths
+    };
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let legacy: Option<PathBuf> = None;
-    if let Some(old) = legacy.filter(|path| path.is_file()) {
-        if target.exists() {
-            return Err(AppError::new("storage_conflict", "Existen bases de datos antigua y nueva; no se sobrescribirá ninguna."));
+    #[cfg(target_os = "macos")]
+    let legacy_candidates = vec![legacy];
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let legacy_candidates: Vec<PathBuf> = Vec::new();
+    let existing_sources: Vec<_> = legacy_candidates
+        .into_iter()
+        .filter(|path| path.is_file())
+        .collect();
+    if existing_sources.len() > 1 {
+        let completed = existing_sources
+            .iter()
+            .filter(|source| migration_source_matches(&migration_marker(&target), source))
+            .count();
+        if completed != existing_sources.len() {
+            return Err(AppError::new(
+                "storage_conflict",
+                "Se encontraron varias bases anteriores; no se modificará ninguna.",
+            ));
         }
-        migrate_legacy_database(&old, &target)?;
+    }
+    let mut sources = Vec::new();
+    for old in existing_sources {
+        if target.exists() {
+            let marker = migration_marker(&target);
+            if marker.exists() && migration_source_matches(&marker, &old) {
+                continue;
+            }
+            if migration_pending_source(&target).as_deref() == Some(old.as_path()) {
+                sources.push(old);
+                continue;
+            } else {
+                return Err(AppError::new(
+                    "storage_conflict",
+                    "Existen bases de datos antigua y nueva; no se sobrescribirá ninguna.",
+                ));
+            }
+        }
+        sources.push(old);
+    }
+    if let Some(old) = sources.first() {
+        migrate_legacy_database(old, &target)?;
     }
     for dir in ["settings", "projects", "exports", "logs"] {
         std::fs::create_dir_all(base.join(dir))?;
@@ -56,8 +115,31 @@ pub fn storage_path(tauri_data_dir: &Path) -> AppResult<PathBuf> {
     Ok(target)
 }
 
+fn migration_marker(target: &Path) -> PathBuf {
+    target.with_extension("migration.json")
+}
+
+fn migration_source_matches(marker: &Path, source: &Path) -> bool {
+    let Ok(bytes) = std::fs::read(marker) else {
+        return false;
+    };
+    let Ok(record) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return false;
+    };
+    record["source"].as_str() == Some(source.to_string_lossy().as_ref())
+        && record["destination"].as_str()
+            == Some(marker.with_extension("sqlite3").to_string_lossy().as_ref())
+        && record["integrity"].as_str() == Some("ok")
+}
+
+fn migration_pending_source(target: &Path) -> Option<PathBuf> {
+    std::fs::read_to_string(target.with_extension("migration.pending"))
+        .ok()
+        .map(PathBuf::from)
+}
+
 fn migrate_legacy_database(source: &Path, target: &Path) -> AppResult<()> {
-    if target.exists() {
+    if target.exists() && migration_pending_source(target).as_deref() != Some(source) {
         return Err(AppError::new(
             "storage_conflict",
             "Ya existe una base de destino; no se sobrescribirá.",
@@ -69,10 +151,31 @@ fn migrate_legacy_database(source: &Path, target: &Path) -> AppResult<()> {
         .unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(target_parent)?;
     std::fs::create_dir_all(target_parent.join("backups"))?;
+    if target.exists() {
+        if migration_source_matches(&migration_marker(target), source) {
+            return Ok(());
+        }
+        let existing = Connection::open(target)?;
+        let existing_integrity: String =
+            existing.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+        if existing_integrity == "ok" {
+            return Err(AppError::new(
+                "storage_conflict",
+                "El destino existente está íntegro; no se reemplazará.",
+            ));
+        }
+        drop(existing);
+        let damaged = target.with_extension(format!("damaged-{}.sqlite3", uuid::Uuid::new_v4()));
+        std::fs::rename(target, damaged)?;
+    }
     let source_conn = Connection::open(source)?;
-    let integrity: String = source_conn.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+    let integrity: String =
+        source_conn.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
     if integrity != "ok" {
-        return Err(AppError::new("storage_integrity", "La base antigua no supera la comprobación de integridad."));
+        return Err(AppError::new(
+            "storage_integrity",
+            "La base antigua no supera la comprobación de integridad.",
+        ));
     }
     let backup = target_parent.join(format!(
         "devflow-legacy-backup-{}.sqlite3",
@@ -84,18 +187,58 @@ fn migrate_legacy_database(source: &Path, target: &Path) -> AppResult<()> {
         backup_api.run_to_completion(100, Duration::from_millis(10), None)?;
     }
     let staging = target.with_extension(format!("migration-{}.sqlite3", uuid::Uuid::new_v4()));
+    let intent = target.with_extension("migration.pending");
+    if !intent.exists() {
+        std::fs::write(&intent, source.to_string_lossy().as_bytes())?;
+    }
     std::fs::copy(&backup, &staging)?;
     let verify = Connection::open(&staging)?;
     let checked: String = verify.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
-    let old_projects: i64 = source_conn.query_row("SELECT count(*) FROM projects", [], |row| row.get(0))?;
-    let new_projects: i64 = verify.query_row("SELECT count(*) FROM projects", [], |row| row.get(0))?;
+    let old_projects: i64 =
+        source_conn.query_row("SELECT count(*) FROM projects", [], |row| row.get(0))?;
+    let new_projects: i64 =
+        verify.query_row("SELECT count(*) FROM projects", [], |row| row.get(0))?;
     drop(verify);
     drop(backup_conn);
     if checked != "ok" || old_projects != new_projects {
         let _ = std::fs::remove_file(&staging);
-        return Err(AppError::new("storage_verification", "La copia de la base antigua no pasó la verificación."));
+        let _ = std::fs::remove_file(&intent);
+        return Err(AppError::new(
+            "storage_verification",
+            "La copia de la base antigua no pasó la verificación.",
+        ));
+    }
+    if target.exists() {
+        let existing = Connection::open(target)?;
+        let existing_integrity: String =
+            existing.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+        drop(existing);
+        if existing_integrity == "ok"
+            && !migration_source_matches(&migration_marker(target), source)
+        {
+            let _ = std::fs::remove_file(&staging);
+            return Err(AppError::new(
+                "storage_conflict",
+                "El destino existente está íntegro; no se reemplazará.",
+            ));
+        }
+        let damaged = target.with_extension(format!("damaged-{}.sqlite3", uuid::Uuid::new_v4()));
+        std::fs::rename(target, damaged)?;
     }
     std::fs::rename(&staging, target)?;
+    let marker = migration_marker(target);
+    let record = serde_json::json!({
+        "completed_at": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs(),
+        "source": source,
+        "destination": target,
+        "integrity": checked,
+        "source_integrity": integrity,
+        "projects": new_projects
+    });
+    let marker_bytes = serde_json::to_vec_pretty(&record)
+        .map_err(|error| AppError::new("storage_migration_record", error.to_string()))?;
+    std::fs::write(marker, marker_bytes)?;
+    let _ = std::fs::remove_file(intent);
     // Keep the backup beside the new database as recovery evidence.
     Ok(())
 }
@@ -122,10 +265,30 @@ mod storage_tests {
         migrate_legacy_database(&source, &target).unwrap();
         assert!(source.exists());
         let migrated = Connection::open(&target).unwrap();
-        assert_eq!(migrated.query_row("SELECT count(*) FROM projects", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
-        assert_eq!(migrated.query_row("SELECT value FROM app_settings WHERE key='theme'", [], |r| r.get::<_, String>(0)).unwrap(), "dark");
-        assert_eq!(migrated.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0)).unwrap(), "ok");
+        assert_eq!(
+            migrated
+                .query_row("SELECT count(*) FROM projects", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            migrated
+                .query_row(
+                    "SELECT value FROM app_settings WHERE key='theme'",
+                    [],
+                    |r| r.get::<_, String>(0)
+                )
+                .unwrap(),
+            "dark"
+        );
+        assert_eq!(
+            migrated
+                .query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))
+                .unwrap(),
+            "ok"
+        );
         drop(migrated);
+        assert!(migration_marker(&target).exists());
         assert!(migrate_legacy_database(&source, &target).is_err());
         assert!(source.exists());
         let _ = std::fs::remove_dir_all(root);
@@ -174,7 +337,10 @@ impl Database {
         Ok(connection)
     }
 
-    pub fn with_connection<T>(&self, f: impl FnOnce(&mut Connection) -> AppResult<T>) -> AppResult<T> {
+    pub fn with_connection<T>(
+        &self,
+        f: impl FnOnce(&mut Connection) -> AppResult<T>,
+    ) -> AppResult<T> {
         let mut conn = self
             .connection
             .lock()
@@ -197,7 +363,9 @@ fn pre_migration_backup(conn: &Connection, path: &Path) -> AppResult<()> {
         return Ok(());
     };
     let has_projects: bool = conn
-        .query_row("SELECT EXISTS(SELECT 1 FROM projects LIMIT 1)", [], |r| r.get(0))
+        .query_row("SELECT EXISTS(SELECT 1 FROM projects LIMIT 1)", [], |r| {
+            r.get(0)
+        })
         .unwrap_or(false);
     if !has_projects {
         return Ok(());
@@ -240,7 +408,13 @@ fn migrate(conn: &mut Connection, path: &Path) -> AppResult<()> {
             tx.execute_batch(INITIAL)?;
             tx.execute("INSERT INTO schema_migrations(version) VALUES (1)", [])?;
         }
-        [1] | [1, 2] | [1, 2, 3] | [1, 2, 3, 4] | [1, 2, 3, 4, 5] | [1, 2, 3, 4, 5, 6] | [1, 2, 3, 4, 5, 6, 7] => {}
+        [1]
+        | [1, 2]
+        | [1, 2, 3]
+        | [1, 2, 3, 4]
+        | [1, 2, 3, 4, 5]
+        | [1, 2, 3, 4, 5, 6]
+        | [1, 2, 3, 4, 5, 6, 7] => {}
         _ => {
             return Err(AppError::new(
                 "schema_version",
@@ -277,21 +451,33 @@ fn migrate(conn: &mut Connection, path: &Path) -> AppResult<()> {
         tx4.execute("INSERT INTO schema_migrations(version) VALUES (4)", [])?;
         tx4.commit()?;
     }
-    let has_v5 = conn.query_row("SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=5)", [], |r| r.get::<_, bool>(0))?;
+    let has_v5 = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=5)",
+        [],
+        |r| r.get::<_, bool>(0),
+    )?;
     if !has_v5 {
         let tx5 = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx5.execute_batch(FIFTH)?;
         tx5.execute("INSERT INTO schema_migrations(version) VALUES (5)", [])?;
         tx5.commit()?;
     }
-    let has_v6 = conn.query_row("SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=6)", [], |r| r.get::<_, bool>(0))?;
+    let has_v6 = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=6)",
+        [],
+        |r| r.get::<_, bool>(0),
+    )?;
     if !has_v6 {
         let tx6 = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx6.execute_batch(SIXTH)?;
         tx6.execute("INSERT INTO schema_migrations(version) VALUES (6)", [])?;
         tx6.commit()?;
     }
-    let has_v7 = conn.query_row("SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=7)", [], |r| r.get::<_, bool>(0))?;
+    let has_v7 = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=7)",
+        [],
+        |r| r.get::<_, bool>(0),
+    )?;
     if !has_v7 {
         let tx7 = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx7.execute_batch(SEVENTH)?;

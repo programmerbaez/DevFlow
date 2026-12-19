@@ -57,6 +57,10 @@ El análisis de manifiestos, frameworks, rutas, entradas, comandos Tauri y SQL e
 - `cargo test --locked --test storage` — correcto (3 pruebas).
 - `cargo check --locked` — correcto. Aún falta validación nativa en Windows/Monterey y cobertura de selección de rutas por plataforma.
 
+### Auditoría de seguimiento
+
+Se añadió un registro persistente JSON al finalizar la copia de legado, con fecha, origen, destino, resultados de integridad y recuento de proyectos. Si el registro identifica el mismo origen, los siguientes arranques aceptan ambas bases sin sobrescribir ni eliminar el origen; la rutina de copia, por sí sola, mantiene el rechazo a un destino previo. Se registra una intención para reintentar si el proceso se interrumpe y sólo se aparta un destino si está dañado, sin borrarlo. Validación: `cargo test --locked --lib database::storage_tests` (1 prueba) y `cargo test --locked` (31 pruebas). El mecanismo no ofrece coordinación entre procesos durante copia inicial; comprobar también inicio simultáneo en plataforma nativa antes de distribuir.
+
 No se ejecutó la app en un WebView nativo. Por ello las rutas visuales, interacción real de puntero/teclado, arrastre entre panel y tarjetas, persistencia al reiniciar y operación offline deben validarse manualmente en Tauri con una base de prueba. Tampoco se probaron credenciales ni solicitudes reales a GitHub, compilación nativa Monterey Intel/Apple Silicon, cargo-xwin, Windows, firma o empaquetado.
 
 ## Lista de aceptación para el equipo de destino
