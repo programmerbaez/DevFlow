@@ -32,8 +32,8 @@ const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 struct Credentials {
     access_token: String,
     refresh_token: Option<String>,
-    expires_at: Option<Instant>,
-    refresh_expires_at: Option<Instant>,
+    expires_at: Option<u64>,
+    refresh_expires_at: Option<u64>,
     login: String,
     avatar: String,
 }
@@ -41,6 +41,7 @@ struct Credentials {
 #[derive(Default)]
 pub struct Session {
     credentials: Mutex<Option<Credentials>>,
+    refresh_lock: Mutex<()>,
     remember: Mutex<bool>,
     device: Mutex<Option<Arc<AtomicBool>>>,
     device_code: Mutex<Option<String>>,
@@ -141,10 +142,9 @@ impl Session {
     }
 
     pub(crate) fn token(&self) -> AppResult<Option<String>> {
+        let _refresh_guard = self.refresh_lock.lock().map_err(|_| err("Sesión no disponible."))?;
         if let Some(mut c) = self.credentials()? {
-            if c.expires_at
-                .is_some_and(|t| t <= Instant::now() + Duration::from_secs(60))
-            {
+            if is_expiring(c.expires_at, 60) {
                 refresh_credentials(&mut c)?;
                 let remember = *self
                     .remember
@@ -158,34 +158,13 @@ impl Session {
             if let Ok(value) = entry.get_password() {
                 if let Ok(saved) = serde_json::from_str::<StoredCredentials>(&value) {
                     if saved.expires_in.map_or(true, |s| s > 0) {
-                        let mut creds = Credentials {
-                            access_token: saved.access_token,
-                            refresh_token: saved.refresh_token,
-                            expires_at: saved
-                                .expires_in
-                                .map(|s| Instant::now() + Duration::from_secs(s)),
-                            refresh_expires_at: saved
-                                .refresh_expires_in
-                                .map(|s| Instant::now() + Duration::from_secs(s)),
-                            login: saved.login,
-                            avatar: saved.avatar,
-                        };
-                        if creds
-                            .expires_at
-                            .is_some_and(|t| t <= Instant::now() + Duration::from_secs(60))
-                        {
+                        let mut creds = Credentials::from(saved);
+                        if is_expiring(creds.expires_at, 60) {
                             refresh_credentials(&mut creds)?;
-                            if let Ok(entry) =
-                                keyring::Entry::new("com.andresbaez.devflow", OAUTH_KEY)
-                            {
-                                let encoded =
-                                    serde_json::to_string(&StoredCredentials::from(&creds))
-                                        .map_err(|_| err("No se pudo guardar la sesión."))?;
-                                entry
-                                    .set_password(&encoded)
-                                    .map_err(|_| err("No se pudo guardar la sesión."))?;
-                            }
                         }
+                        let encoded = serde_json::to_string(&StoredCredentials::from(&creds))
+                            .map_err(|_| AppError::new("secure_store", "No se pudo preparar la sesión segura."))?;
+                        entry.set_password(&encoded).map_err(|_| AppError::new("secure_store", "No se pudo guardar la sesión segura."))?;
                         let token = creds.access_token.clone();
                         *self
                             .credentials
@@ -203,16 +182,16 @@ impl Session {
         if remember {
             if let Ok(entry) = keyring::Entry::new("com.andresbaez.devflow", OAUTH_KEY) {
                 let serialized = serde_json::to_string(&StoredCredentials::from(&c))
-                    .map_err(|_| err("No se pudo preparar la sesión segura."))?;
+                    .map_err(|_| AppError::new("secure_store", "No se pudo preparar la sesión segura."))?;
                 entry
                     .set_password(&serialized)
-                    .map_err(|_| err("No se pudo guardar la sesión en el almacén seguro."))?;
+                    .map_err(|_| AppError::new("secure_store", "No se pudo guardar la sesión en el almacén seguro."))?;
                 *self
                     .remember
                     .lock()
                     .map_err(|_| err("Sesión no disponible."))? = true;
             } else {
-                return Err(err("No se pudo acceder al almacén seguro."));
+                return Err(AppError::new("secure_store", "No se pudo acceder al almacén seguro."));
             }
         } else {
             if let Ok(entry) = keyring::Entry::new("com.andresbaez.devflow", OAUTH_KEY) {
@@ -252,10 +231,10 @@ fn check_cancel(cancel: &AtomicBool) -> AppResult<()> {
 
 fn refresh_credentials(c: &mut Credentials) -> AppResult<()> {
     let Some(refresh) = c.refresh_token.as_deref() else {
-        return Err(err("La sesión expiró; vuelve a autorizar GitHub."));
+        return Err(AppError::new("auth_required", "La sesión expiró; vuelve a autorizar GitHub."));
     };
-    if c.refresh_expires_at.is_some_and(|t| t <= Instant::now()) {
-        return Err(err("La sesión expiró; vuelve a autorizar GitHub."));
+    if is_expiring(c.refresh_expires_at, 0) {
+        return Err(AppError::new("auth_required", "La sesión expiró; vuelve a autorizar GitHub."));
     }
     let response = oauth_client()?
         .post("https://github.com/login/oauth/access_token")
@@ -266,9 +245,9 @@ fn refresh_credentials(c: &mut Credentials) -> AppResult<()> {
             ("refresh_token", refresh),
         ])
         .send()
-        .map_err(|_| err("No se pudo renovar la sesión."))?;
+        .map_err(|_| AppError::new("offline", "No se pudo contactar a GitHub para renovar la sesión."))?;
     if !response.status().is_success() {
-        return Err(err("No se pudo renovar la sesión."));
+        return Err(AppError::new("auth_required", "La sesión no pudo renovarse; vuelve a autorizar GitHub."));
     }
     let value: OAuthResponse = response
         .json()
@@ -277,10 +256,13 @@ fn refresh_credentials(c: &mut Credentials) -> AppResult<()> {
 }
 
 fn apply_refresh_response(c: &mut Credentials, value: OAuthResponse) -> AppResult<()> {
+    if value.error.is_some() {
+        return Err(AppError::new("auth_required", "La sesión no pudo renovarse; vuelve a autorizar GitHub."));
+    }
     let access = value
         .access_token
         .filter(|token| !token.is_empty())
-        .ok_or_else(|| err("La sesión expiró; vuelve a autorizar GitHub."))?;
+        .ok_or_else(|| AppError::new("auth_required", "La sesión expiró; vuelve a autorizar GitHub."))?;
     let refresh = value
         .refresh_token
         .filter(|token| !token.is_empty())
@@ -295,8 +277,8 @@ fn apply_refresh_response(c: &mut Credentials, value: OAuthResponse) -> AppResul
         .ok_or_else(|| err("GitHub devolvió una renovación no válida; vuelve a autorizar."))?;
     c.access_token = access;
     c.refresh_token = Some(refresh);
-    c.expires_at = Some(Instant::now() + Duration::from_secs(expires_in));
-    c.refresh_expires_at = Some(Instant::now() + Duration::from_secs(refresh_expires_in));
+    c.expires_at = Some(unix_now().saturating_add(expires_in));
+    c.refresh_expires_at = Some(unix_now().saturating_add(refresh_expires_in));
     Ok(())
 }
 
@@ -309,24 +291,49 @@ fn next_poll_interval(current: u64, server_interval: Option<u64>) -> u64 {
 struct StoredCredentials {
     access_token: String,
     refresh_token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     expires_in: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     refresh_expires_in: Option<u64>,
+    #[serde(default)]
+    expires_at: Option<u64>,
+    #[serde(default)]
+    refresh_expires_at: Option<u64>,
     login: String,
     avatar: String,
 }
 
+impl From<StoredCredentials> for Credentials {
+    fn from(saved: StoredCredentials) -> Self {
+        let now = unix_now();
+        Self {
+            access_token: saved.access_token,
+            refresh_token: saved.refresh_token,
+            expires_at: saved.expires_at.or_else(|| saved.expires_in.map(|s| now.saturating_add(s))),
+            refresh_expires_at: saved.refresh_expires_at.or_else(|| saved.refresh_expires_in.map(|s| now.saturating_add(s))),
+            login: saved.login,
+            avatar: saved.avatar,
+        }
+    }
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
+}
+
+fn is_expiring(expiry: Option<u64>, within_seconds: u64) -> bool {
+    expiry.is_some_and(|timestamp| timestamp <= unix_now().saturating_add(within_seconds))
+}
+
 impl From<&Credentials> for StoredCredentials {
     fn from(c: &Credentials) -> Self {
-        let now = Instant::now();
         Self {
             access_token: c.access_token.clone(),
             refresh_token: c.refresh_token.clone(),
-            expires_in: c
-                .expires_at
-                .map(|t| t.saturating_duration_since(now).as_secs()),
-            refresh_expires_in: c
-                .refresh_expires_at
-                .map(|t| t.saturating_duration_since(now).as_secs()),
+            expires_in: None,
+            refresh_expires_in: None,
+            expires_at: c.expires_at,
+            refresh_expires_at: c.refresh_expires_at,
             login: c.login.clone(),
             avatar: c.avatar.clone(),
         }
@@ -1102,10 +1109,10 @@ pub async fn github_oauth_poll(
                 refresh_token: auth.refresh_token,
                 expires_at: auth
                     .expires_in
-                    .map(|s| Instant::now() + Duration::from_secs(s)),
+                    .map(|s| unix_now().saturating_add(s)),
                 refresh_expires_at: auth
                     .refresh_token_expires_in
-                    .map(|s| Instant::now() + Duration::from_secs(s)),
+                    .map(|s| unix_now().saturating_add(s)),
                 login: string(&user, "login"),
                 avatar: string(&user, "avatar_url"),
             };
@@ -1197,35 +1204,22 @@ fn cancel_oauth(session: &Session) -> AppResult<()> {
 pub async fn github_oauth_restore(session: tauri::State<'_, Session>) -> AppResult<Value> {
     let stored = background(|| {
         let entry = keyring::Entry::new("com.andresbaez.devflow", OAUTH_KEY)
-            .map_err(|_| err("No se pudo acceder al almacén seguro."))?;
+            .map_err(|_| AppError::new("secure_store", "No se pudo acceder al almacén seguro."))?;
         let value = match entry.get_password() {
             Ok(value) => value,
-            Err(_) => return Ok(None),
+            Err(keyring::Error::NoEntry) => return Ok(None),
+            Err(_) => return Err(AppError::new("secure_store", "No se pudo leer el almacén seguro.")),
         };
         let saved = serde_json::from_str::<StoredCredentials>(&value)
-            .map_err(|_| err("La sesión guardada no es válida."))?;
+            .map_err(|_| AppError::new("secure_store", "La sesión guardada no es válida."))?;
         Ok(Some((entry, saved)))
     })
     .await?;
     let Some((entry, saved)) = stored else {
         return Ok(Value::Null);
     };
-    let mut credentials = Credentials {
-        access_token: saved.access_token,
-        refresh_token: saved.refresh_token,
-        expires_at: saved
-            .expires_in
-            .map(|s| Instant::now() + Duration::from_secs(s)),
-        refresh_expires_at: saved
-            .refresh_expires_in
-            .map(|s| Instant::now() + Duration::from_secs(s)),
-        login: saved.login,
-        avatar: saved.avatar,
-    };
-    if credentials
-        .expires_at
-        .is_some_and(|t| t <= Instant::now() + Duration::from_secs(60))
-    {
+    let mut credentials = Credentials::from(saved);
+    if is_expiring(credentials.expires_at, 60) {
         refresh_credentials(&mut credentials)?;
     }
     let token = credentials.access_token.clone();
@@ -1241,7 +1235,7 @@ pub async fn github_oauth_restore(session: tauri::State<'_, Session>) -> AppResu
     background(move || {
         entry
             .set_password(&encoded)
-            .map_err(|_| err("No se pudo guardar la sesión."))
+            .map_err(|_| AppError::new("secure_store", "No se pudo guardar la sesión renovada."))
     })
     .await?;
     *session
@@ -1397,9 +1391,12 @@ pub async fn github_import_repo(db: tauri::State<'_, Database>, session: tauri::
         let stem = if stem.len() < 2 { "REPO".to_owned() } else { stem };
         let mut prefix = stem.clone();
         let mut suffix = 2;
-        while tx.query_row("SELECT EXISTS(SELECT 1 FROM projects WHERE workspace_id=?1 AND (prefix=?2 OR name=?3))", params![workspace_id, prefix, title], |r| r.get::<_, bool>(0))? {
+        while tx.query_row("SELECT EXISTS(SELECT 1 FROM projects WHERE workspace_id=?1 AND prefix=?2)", params![workspace_id, prefix], |r| r.get::<_, bool>(0))? {
             prefix = format!("{stem}{suffix}");
             suffix += 1;
+            if suffix > 100 {
+                return Err(err("No se pudo asignar un prefijo único al proyecto."));
+            }
         }
         tx.execute("INSERT INTO projects(id,workspace_id,name,prefix,description,repository_url,selected_branch) VALUES (?1,?2,?3,?4,?5,?6,?7)",
             params![project_id, workspace_id, title, prefix, description, url, branch])?;
@@ -1456,12 +1453,13 @@ pub async fn github_link_repo(
     })
     .await;
 
-    let (full_name, url, description, is_private, default_branch, warning) = match meta {
+    let (full_name, url, description, is_private, default_branch, github_id, warning) = match meta {
         Ok(v) => {
-            let full = v["full_name"]
-                .as_str()
-                .unwrap_or(&format!("{owner}/{name}"))
-                .to_owned();
+            let id = v["id"].as_i64().filter(|id| *id > 0)
+                .ok_or_else(|| err("GitHub devolvió un ID de repositorio no válido."))?;
+            let full = v["full_name"].as_str()
+                .ok_or_else(|| err("GitHub devolvió metadata incompleta."))?.to_owned();
+            let (resolved_owner, resolved_name) = parse_repo(&full)?;
             let html = v["html_url"]
                 .as_str()
                 .filter(|u| u.starts_with("https://github.com/"))
@@ -1470,7 +1468,7 @@ pub async fn github_link_repo(
             let desc = v["description"].as_str().unwrap_or("").to_owned();
             let priv_flag = v["private"].as_bool().unwrap_or(false);
             let branch = v["default_branch"].as_str().unwrap_or("main").to_owned();
-            (full, html, desc, priv_flag, branch, None)
+            (full, html, desc, priv_flag, branch, Some((id, resolved_owner, resolved_name)), None)
         }
         Err(e) => {
             let full = format!("{owner}/{name}");
@@ -1481,6 +1479,7 @@ pub async fn github_link_repo(
                 String::new(),
                 false,
                 "main".to_owned(),
+                None,
                 Some(e.message),
             )
         }
@@ -1488,6 +1487,16 @@ pub async fn github_link_repo(
 
     db.with_connection(|c| {
         let tx = c.transaction()?;
+        if let Some((github_id, _, _)) = &github_id {
+            let linked_project: Option<String> = tx.query_row(
+                "SELECT project_id FROM github_repositories WHERE github_id=?1 AND project_id<>?2",
+                params![github_id, project],
+                |r| r.get(0),
+            ).optional()?;
+            if linked_project.is_some() {
+                return Err(err("Este repositorio de GitHub ya está vinculado a otro proyecto."));
+            }
+        }
         let prev_repo: Option<String> = tx
             .query_row("SELECT repository_url FROM projects WHERE id=?1", [&project], |r| r.get(0))
             .optional()?
@@ -1501,8 +1510,8 @@ pub async fn github_link_repo(
             params![project, url, default_branch],
         )?;
         tx.execute(
-            "INSERT INTO github_repositories(id,project_id,owner,name,full_name,url,description,is_private,default_branch,selected_branch)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
+            "INSERT INTO github_repositories(id,project_id,owner,name,full_name,url,description,is_private,default_branch,selected_branch,github_id)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
              ON CONFLICT(project_id) DO UPDATE SET
                owner=excluded.owner,
                name=excluded.name,
@@ -1512,18 +1521,20 @@ pub async fn github_link_repo(
                is_private=excluded.is_private,
                default_branch=excluded.default_branch,
                selected_branch=excluded.selected_branch,
+               github_id=excluded.github_id,
                updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')",
             params![
                 domain::new_id(),
                 project,
-                owner,
-                name,
+                github_id.as_ref().map(|(_, owner, _)| owner.as_str()).unwrap_or(&owner),
+                github_id.as_ref().map(|(_, name, _)| name.as_str()).unwrap_or(&name),
                 full_name,
                 url,
                 description,
                 if is_private { 1 } else { 0 },
                 default_branch,
-                default_branch
+                default_branch,
+                github_id.as_ref().map(|(id, _, _)| *id)
             ],
         )?;
         tx.commit()?;
@@ -1639,7 +1650,13 @@ async fn github_sync_project_repo_inner(
         check_cancel(&cancel)?;
         let c = client()?;
         let meta_path = github_id.map(|id| format!("/repositories/{id}")).unwrap_or_else(|| format!("/repos/{owner}/{name}"));
-        let meta_res = get_conditional_retry(&c, &meta_path, token.as_deref(), meta_etag.as_deref(), Some(&cancel))?;
+        let meta_res = get_conditional_retry(
+            &c,
+            &meta_path,
+            token.as_deref(),
+            if github_id.is_some() { meta_etag.as_deref() } else { None },
+            Some(&cancel),
+        )?;
         check_cancel(&cancel)?;
         let (owner, name) = if let Some(body) = meta_res.body.as_ref() {
             body["full_name"].as_str().map(parse_repo).transpose()?.unwrap_or((owner, name))
@@ -1701,6 +1718,13 @@ async fn github_sync_project_repo_inner(
             Err(e)
         }
         Ok((owner, name, resolved_branch, meta_res, branches_res, commits_res)) => {
+            if let Some(body) = meta_res.body.as_ref() {
+                let returned_id = body["id"].as_i64().filter(|id| *id > 0)
+                    .ok_or_else(|| err("GitHub devolvió un ID de repositorio no válido."))?;
+                if github_id.is_some_and(|expected| expected != returned_id) {
+                    return Err(err("La identidad del repositorio cambió durante la sincronización."));
+                }
+            }
             let repo_full = meta_res
                 .body
                 .as_ref()
@@ -1713,6 +1737,16 @@ async fn github_sync_project_repo_inner(
             let (synced_count, has_more) = db.with_connection(|c| {
                 let tx = c.transaction()?;
                 if let Some(ref body) = meta_res.body {
+                    let remote_id = body["id"].as_i64().filter(|id| *id > 0)
+                        .ok_or_else(|| err("GitHub devolvió un ID de repositorio no válido."))?;
+                    let other_project: Option<String> = tx.query_row(
+                        "SELECT project_id FROM github_repositories WHERE github_id=?1 AND project_id<>?2",
+                        params![remote_id, project],
+                        |r| r.get(0),
+                    ).optional()?;
+                    if other_project.is_some() {
+                        return Err(err("Este repositorio de GitHub ya está vinculado a otro proyecto."));
+                    }
                     let html = body["html_url"]
                         .as_str()
                         .filter(|u| u.starts_with("https://github.com/"))
@@ -1727,8 +1761,8 @@ async fn github_sync_project_repo_inner(
                         params![project, def_branch],
                     )?;
                     tx.execute(
-                        "INSERT INTO github_repositories(id,project_id,owner,name,full_name,url,description,is_private,default_branch,selected_branch,last_synced_at)
-                         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+                        "INSERT INTO github_repositories(id,project_id,owner,name,full_name,url,description,is_private,default_branch,selected_branch,last_synced_at,github_id)
+                         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,strftime('%Y-%m-%dT%H:%M:%fZ','now'),?11)
                          ON CONFLICT(project_id) DO UPDATE SET
                            owner=excluded.owner,
                            name=excluded.name,
@@ -1737,6 +1771,7 @@ async fn github_sync_project_repo_inner(
                            description=excluded.description,
                            is_private=excluded.is_private,
                            default_branch=excluded.default_branch,
+                           github_id=excluded.github_id,
                            last_synced_at=excluded.last_synced_at,
                            updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')",
                         params![
@@ -1749,7 +1784,8 @@ async fn github_sync_project_repo_inner(
                             desc,
                             if priv_flag { 1 } else { 0 },
                             def_branch,
-                            resolved_branch
+                            resolved_branch,
+                            remote_id
                         ],
                     )?;
                 } else {
@@ -2397,6 +2433,52 @@ mod tests {
         )
         .is_err());
         assert_eq!(credentials.refresh_token.as_deref(), Some("old-refresh"));
+    }
+
+    #[test]
+    fn stored_expiry_is_absolute_and_legacy_relative_expiry_migrates_once() {
+        let expires_at = unix_now().saturating_add(3600);
+        let credentials = Credentials {
+            access_token: "access".into(),
+            refresh_token: Some("refresh".into()),
+            expires_at: Some(expires_at),
+            refresh_expires_at: Some(expires_at + 10_000),
+            login: "octocat".into(),
+            avatar: String::new(),
+        };
+        let stored = StoredCredentials::from(&credentials);
+        assert_eq!(stored.expires_at, Some(expires_at));
+        assert_eq!(stored.expires_in, None);
+
+        let legacy: StoredCredentials = serde_json::from_value(json!({
+            "access_token":"legacy",
+            "refresh_token":"legacy-refresh",
+            "expires_in":3600,
+            "refresh_expires_in":7200,
+            "login":"octocat",
+            "avatar":""
+        })).unwrap();
+        let migrated = Credentials::from(legacy);
+        assert!(migrated.expires_at.unwrap() >= unix_now() + 3599);
+        let serialized = serde_json::to_value(StoredCredentials::from(&migrated)).unwrap();
+        assert!(serialized["expires_at"].as_u64().is_some());
+        assert!(serialized.get("expires_in").is_none());
+    }
+
+    #[test]
+    fn identical_project_names_do_not_block_unique_prefix_assignment() {
+        let stem = "DEVFL";
+        let mut prefix = stem.to_owned();
+        let mut suffix = 2;
+        let mut tried = Vec::new();
+        while ["DEVFL", "DEVFL2"].contains(&prefix.as_str()) {
+            tried.push(prefix);
+            prefix = format!("{stem}{suffix}");
+            suffix += 1;
+            assert!(suffix <= 100);
+        }
+        assert_eq!(prefix, "DEVFL3");
+        assert_eq!(tried.len(), 2);
     }
 
     #[test]

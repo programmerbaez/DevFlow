@@ -80,6 +80,9 @@ export function App() {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [login, setLogin] = useState('');
+  const [githubSessionStatus, setGithubSessionStatus] = useState<
+    'saved-unvalidated' | 'valid' | 'renewing' | 'offline' | 'expired' | 'disconnected' | 'secure-store-error' | 'error'
+  >('saved-unvalidated');
   const [quick, setQuick] = useState(false);
 
   const searchRef = useRef<HTMLInputElement>(null);
@@ -172,9 +175,18 @@ export function App() {
 
   const initialize = useCallback(async () => {
     setInitialError('');
+    setGithubSessionStatus('saved-unvalidated');
     void api<{ login: string } | null>('github_oauth_restore').then((account) => {
-      if (account) setLogin(account.login);
-    }).catch(() => undefined);
+      if (account) {
+        setLogin(account.login);
+        setGithubSessionStatus('valid');
+      } else {
+        setGithubSessionStatus('disconnected');
+      }
+    }).catch((e: unknown) => {
+      const code = typeof e === 'object' && e !== null && 'code' in e ? String(e.code) : '';
+      setGithubSessionStatus(code === 'offline' ? 'offline' : code === 'auth_required' ? 'expired' : code === 'secure_store' ? 'secure-store-error' : 'error');
+    });
     try {
       await refresh();
       setLoaded(true);
@@ -803,7 +815,7 @@ export function App() {
               <Route path="/projects/:projectId/wiki" element={<Wiki key={project?.id} />} />
               <Route path="/projects/:projectId/architecture" element={<Architecture key={project?.id} />} />
               <Route path="/projects/:projectId/settings" element={<ProjectSettings />} />
-              <Route path="/integrations" element={<GitHub key={project?.id} login={login} setLogin={setLogin} />} />
+              <Route path="/integrations" element={<GitHub key={project?.id} login={login} setLogin={setLogin} sessionStatus={githubSessionStatus} setSessionStatus={setGithubSessionStatus} />} />
               <Route path="/analytics" element={<Analytics />} />
               <Route path="/automation" element={<Automation />} />
               <Route path="/settings" element={<Settings />} />

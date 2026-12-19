@@ -410,9 +410,13 @@ export function Automation() {
 export function GitHub({
   login,
   setLogin,
+  sessionStatus,
+  setSessionStatus,
 }: {
   login: string;
   setLogin: (s: string) => void;
+  sessionStatus: 'saved-unvalidated' | 'valid' | 'renewing' | 'offline' | 'expired' | 'disconnected' | 'secure-store-error' | 'error';
+  setSessionStatus: (status: 'saved-unvalidated' | 'valid' | 'renewing' | 'offline' | 'expired' | 'disconnected' | 'secure-store-error' | 'error') => void;
 }) {
   const c = useProduct();
   const [oauthEnabled, setOauthEnabled] = useState(false);
@@ -433,6 +437,9 @@ export function GitHub({
   const [repoVisibility, setRepoVisibility] = useState('');
   const [selectedRepos, setSelectedRepos] = useState<number[]>([]);
   const [importing, setImporting] = useState<number[]>([]);
+  const importInFlight = useRef(new Set<number>());
+  const [, setImportCancelled] = useState(false);
+  const importCancelledRef = useRef(false);
   const [importResults, setImportResults] = useState<Record<string, { message: string; syncPending: boolean }>>({});
   const [query, setQuery] = useState('');
   const [kind, setKind] = useState('issues');
@@ -475,9 +482,14 @@ export function GitHub({
     setRepoHasMore(data.has_more);
   };
   const importRepos = async (ids: number[]) => {
-    for (const id of ids) {
+    importCancelledRef.current = false;
+    setImportCancelled(false);
+    for (const id of Array.from(new Set(ids))) {
+      if (importCancelledRef.current) break;
+      if (importInFlight.current.has(id)) continue;
       const item = repos.find((r) => r.id === id);
-      if (!item) continue;
+      if (!item || item.imported) continue;
+      importInFlight.current.add(id);
       setImporting((active) => [...active, id]);
       setImportResults((current) => { const next = { ...current }; delete next[id]; return next; });
       try {
@@ -495,6 +507,7 @@ export function GitHub({
       } catch (e) {
         setImportResults((current) => ({ ...current, [id]: { message: String(e), syncPending: false } }));
       } finally {
+        importInFlight.current.delete(id);
         setImporting((active) => active.filter((key) => key !== id));
       }
     }
@@ -509,10 +522,7 @@ export function GitHub({
 
   useEffect(() => {
     void api<boolean>('github_oauth_enabled').then(setOauthEnabled);
-    void api<{ login: string } | null>('github_oauth_restore').then((account) => {
-      if (account) setLogin(account.login);
-    }).catch(() => undefined);
-  }, [setLogin]);
+  }, []);
 
   useEffect(() => {
     if (!device) return;
@@ -545,7 +555,7 @@ export function GitHub({
           nextInterval.current = status.interval ?? nextInterval.current;
           timer.current = window.setTimeout(() => void poll(), nextInterval.current * 1000);
         } else if (status.login) {
-          setLogin(status.login); setDevice(null); polling.current = false;
+          setLogin(status.login); setSessionStatus('valid'); setDevice(null); polling.current = false;
         }
       } catch (e) {
         if (!cancelled) { setAuthError(String(e)); setDevice(null); polling.current = false; }
@@ -553,7 +563,7 @@ export function GitHub({
     };
     timer.current = window.setTimeout(() => void poll(), device.interval * 1000);
     return () => { cancelled = true; if (timer.current !== null) window.clearTimeout(timer.current); };
-  }, [device, setLogin]);
+  }, [device, setLogin, setSessionStatus]);
 
   const projectCache = c.data.github_cache.filter((r) => r.project_id === p?.id);
   const repoRecord = c.data.github_repositories.find((r) => r.project_id === p?.id);
@@ -594,6 +604,16 @@ export function GitHub({
             </span>
           )}
         </div>
+        <p className="muted" role="status">
+          {sessionStatus === 'saved-unvalidated' ? c.t('Sesión guardada; comprobando en segundo plano…', 'Saved session; validating in background…')
+            : sessionStatus === 'valid' ? c.t('Sesión válida.', 'Session valid.')
+              : sessionStatus === 'renewing' ? c.t('Renovando sesión…', 'Refreshing session…')
+                : sessionStatus === 'offline' ? c.t('Sin conexión con GitHub. La sesión guardada no se ha eliminado; los datos locales siguen disponibles.', 'GitHub is offline. The saved session was kept; local data remains available.')
+                  : sessionStatus === 'expired' ? c.t('La sesión expiró. Vuelve a autorizar GitHub.', 'Session expired. Re-authorize GitHub.')
+                    : sessionStatus === 'secure-store-error' ? c.t('No se pudo acceder al almacén seguro del sistema. La credencial no se eliminó.', 'Could not access system secure storage. The credential was not deleted.')
+                      : sessionStatus === 'error' ? c.t('No se pudo validar la sesión. La credencial guardada se conserva.', 'Could not validate the session. The saved credential was kept.')
+                        : c.t('Sesión desconectada.', 'Disconnected.')}
+        </p>
 
         {login ? (
           <div className="spread" style={{ marginTop: 10 }}>
@@ -604,6 +624,7 @@ export function GitHub({
                 void c.run(async () => {
                   await api('github_disconnect');
                   setLogin('');
+                  setSessionStatus('disconnected');
                   setRepos([]);
                 })
               }
@@ -663,7 +684,7 @@ export function GitHub({
             <button
               type="button"
               disabled={c.busy}
-              onClick={() => void c.run(async () => { setSelectedRepos([]); await loadRepoPage(1, true); })}
+              onClick={() => void c.run(async () => { await loadRepoPage(1, true); })}
             >
               <RefreshCw size={14} />
               {c.t('Consultar', 'Fetch')}
@@ -675,9 +696,10 @@ export function GitHub({
             <select aria-label={c.t('Lenguaje', 'Language')} value={repoLanguage} onChange={(e) => setRepoLanguage(e.target.value)}><option value="">{c.t('Todos los lenguajes', 'All languages')}</option>{Array.from(new Set(repos.map((r) => r.language).filter(Boolean))).map((language) => <option key={language!}>{language}</option>)}</select>
             <select aria-label={c.t('Visibilidad', 'Visibility')} value={repoVisibility} onChange={(e) => setRepoVisibility(e.target.value)}><option value="">{c.t('Toda visibilidad', 'All visibility')}</option><option value="public">{c.t('Público', 'Public')}</option><option value="private">{c.t('Privado', 'Private')}</option><option value="internal">{c.t('Interno', 'Internal')}</option></select>
           </div>
-          {!!filteredRepos.length && <label className="inline-check"><input type="checkbox" checked={filteredRepos.every((r) => selectedRepos.includes(r.id))} onChange={(e) => setSelectedRepos((ids) => e.target.checked ? Array.from(new Set([...ids, ...filteredRepos.filter((r) => !r.imported).map((r) => r.id)])) : ids.filter((id) => !filteredRepos.some((r) => r.id === id)))} />{c.t('Seleccionar/deseleccionar todos los visibles', 'Select/deselect all visible')}</label>}
+          {!!filteredRepos.length && <label className="inline-check"><input type="checkbox" checked={filteredRepos.filter((r) => !r.imported).every((r) => selectedRepos.includes(r.id))} onChange={(e) => setSelectedRepos((ids) => e.target.checked ? Array.from(new Set([...ids, ...filteredRepos.filter((r) => !r.imported).map((r) => r.id)])) : ids.filter((id) => !filteredRepos.some((r) => r.id === id)))} />{c.t('Seleccionar/deseleccionar todos los visibles', 'Select/deselect all visible')}</label>}
           <p className="muted">{selectedRepos.length} {c.t('seleccionados', 'selected')} · {importing.length} {c.t('en progreso', 'in progress')}</p>
-          <button className="primary" type="button" disabled={!selectedRepos.length || !c.workspace || importing.length > 0} onClick={() => void importRepos(selectedRepos)}>{c.t('Importar seleccionados', 'Import selected')}</button>
+          <button className="primary" type="button" disabled={!selectedRepos.some((id) => !repos.find((r) => r.id === id)?.imported) || !c.workspace || importing.length > 0} onClick={() => void importRepos(selectedRepos)}>{c.t('Importar seleccionados', 'Import selected')}</button>
+          {!!importing.length && <button type="button" onClick={() => { importCancelledRef.current = true; setImportCancelled(true); }}>{c.t('Cancelar importación', 'Cancel import')}</button>}
           {Object.entries(importResults).map(([id, result]) => {
             const repoId = Number(id);
             const item = repos.find((r) => r.id === repoId);
@@ -685,7 +707,7 @@ export function GitHub({
           })}
           {filteredRepos.map((r) => (
             <div className="record-row" key={r.id}>
-              <label className="inline-check"><input type="checkbox" checked={selectedRepos.includes(r.id)} disabled={r.imported || importing.includes(r.id)} onChange={(e) => setSelectedRepos((ids) => e.target.checked ? [...ids, r.id] : ids.filter((id) => id !== r.id))} />{r.name}</label>
+              <label className="inline-check"><input type="checkbox" checked={selectedRepos.includes(r.id)} disabled={r.imported || importing.includes(r.id)} onChange={(e) => setSelectedRepos((ids) => e.target.checked ? Array.from(new Set([...ids, r.id])) : ids.filter((id) => id !== r.id))} />{r.name}</label>
               <span className="pill">{r.visibility || (r.private ? 'private' : 'public')}</span>
               {r.language && <span className="pill">{r.language}</span>}
               {r.imported && <StatusBadge value="completed" />}
