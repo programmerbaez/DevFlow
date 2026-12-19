@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-printf 'DevFlow | diagnóstico de entorno\n'
+printf 'Formyx | diagnóstico de entorno\n'
 uname -sm
 missing=0
 for tool in node npm rustc cargo; do

@@ -13,9 +13,9 @@ import {
   Plus,
   Search,
   Sun,
-  Workflow,
   X,
 } from 'lucide-react';
+import { BrandLogo } from '../components/BrandLogo';
 import { navigation, type NavGroup } from './navigation';
 import {
   api,
@@ -53,7 +53,7 @@ function accentTokens(hex: string) {
   const match = hex.match(/^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i);
   const [r, g, b] = match
     ? [parseInt(match[1], 16), parseInt(match[2], 16), parseInt(match[3], 16)]
-    : [99, 91, 255];
+    : [105, 65, 133];
   const linear = [r, g, b].map((c) => {
     const s = c / 255;
     return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
@@ -229,14 +229,21 @@ export function App() {
   }, [data.settings.theme]);
 
   useEffect(() => {
-    const accent = data.settings.accent ?? '#635bff';
-    const tokens = accentTokens(accent);
+    const accent = data.settings.accent;
     const style = document.documentElement.style;
-    style.setProperty('--accent', accent);
-    style.setProperty('--accent-foreground', tokens.fg);
-    style.setProperty('--accent-soft', tokens.soft);
-    style.setProperty('--accent-border', tokens.border);
-    style.setProperty('--accent-ring', tokens.ring);
+    if (accent) {
+      const tokens = accentTokens(accent);
+      style.setProperty('--accent', accent);
+      style.setProperty('--accent-foreground', tokens.fg);
+      style.setProperty('--accent-soft', tokens.soft);
+      style.setProperty('--accent-border', tokens.border);
+      style.setProperty('--accent-ring', tokens.ring);
+    } else {
+      // Use the theme-specific Formyx defaults without overwriting saved preferences.
+      for (const token of ['--accent', '--accent-foreground', '--accent-soft', '--accent-border', '--accent-ring']) {
+        style.removeProperty(token);
+      }
+    }
     document.documentElement.lang = language;
   }, [data.settings.accent, language]);
 
@@ -429,10 +436,8 @@ export function App() {
   if (!loaded) {
     return (
       <div className="startup">
-        <div className="logo">
-          <Workflow size={22} />
-        </div>
-        <h1>DevFlow</h1>
+        <BrandLogo size={56} />
+        <h1>Formyx</h1>
         {initialError ? (
           <>
             <p role="alert" className="error-banner">
@@ -485,12 +490,10 @@ export function App() {
       <div className="shell">
         <aside className={`sidebar ${collapsed ? 'collapsed' : ''}`}>
           <div className="brand">
-            <div className="logo" aria-hidden="true">
-              <Workflow size={18} />
-            </div>
+            <BrandLogo />
             {!collapsed && (
               <div>
-                <strong>DevFlow</strong>
+                <strong>Formyx</strong>
                 <small>{t('Local-first · v1.0', 'Local-first · v1.0')}</small>
               </div>
             )}
@@ -618,7 +621,7 @@ export function App() {
         <div className="main">
           <header className="topbar">
             <div className="breadcrumb">
-              <span className="breadcrumb-root">{workspace ? workspace.name : 'DevFlow'}</span>
+              <span className="breadcrumb-root">{workspace ? workspace.name : 'Formyx'}</span>
               {isProjectRoute && project && (
                 <>
                   <ChevronRight size={14} className="breadcrumb-sep" aria-hidden="true" />
@@ -993,11 +996,9 @@ function Onboarding() {
     <div className="startup">
       <div className="onboarding module">
         <div className="onboarding-header">
-          <div className="logo" style={{ width: 42, height: 42 }}>
-            <Workflow size={22} />
-          </div>
+          <BrandLogo size={48} />
           <div>
-            <h1 style={{ fontSize: 22, margin: 0 }}>{t('Bienvenido a DevFlow', 'Welcome to DevFlow')}</h1>
+            <h1 style={{ fontSize: 22, margin: 0 }}>{t('Bienvenido a Formyx', 'Welcome to Formyx')}</h1>
             <p className="muted" style={{ margin: '2px 0 0', fontSize: 13 }}>
               {t(
                 'Tu centro local de desarrollo. Sin cuentas, sin nube obligatoria.',
@@ -1125,12 +1126,12 @@ function Onboarding() {
           )}
 
           <button type="submit" className="primary section-space" disabled={working}>
-            {working ? t('Preparando entorno…', 'Preparing workspace…') : t('Comenzar en DevFlow', 'Get started')}
+            {working ? t('Preparando entorno…', 'Preparing workspace…') : t('Comenzar en Formyx', 'Get started')}
           </button>
         </form>
 
         <div className="spread">
-          <small className="muted">DevFlow 1.0.0 · MIT</small>
+          <small className="muted">Formyx 1.0.0 · MIT</small>
           <small className="muted">{t('100% local en SQLite', '100% local SQLite')}</small>
         </div>
       </div>

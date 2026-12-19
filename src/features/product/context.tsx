@@ -27,6 +27,6 @@ export const Context = createContext<ProductContext | null>(null);
 
 export function useProduct() {
   const c = useContext(Context);
-  if (!c) throw new Error('DevFlow context');
+  if (!c) throw new Error('Formyx context');
   return c;
 }

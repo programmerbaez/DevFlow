@@ -611,7 +611,7 @@ fn markdown_bullets(text: &str, heading: &str) -> Vec<String> {
 fn mcp_initialize() -> AppResult<(Option<String>, Option<String>)> {
     const SUPPORTED_PROTOCOL: &str = "2025-03-26";
     let response = call_mcp(
-        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":SUPPORTED_PROTOCOL,"capabilities":{},"clientInfo":{"name":"DevFlow","version":env!("CARGO_PKG_VERSION")}}}),
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":SUPPORTED_PROTOCOL,"capabilities":{},"clientInfo":{"name":"Formyx","version":env!("CARGO_PKG_VERSION")}}}),
         None,
     )?;
     let result = response
@@ -955,7 +955,7 @@ mod live_tests {
         if std::env::var("DEVFLOW_GITDIAGRAM_LIVE_TEST").as_deref() != Ok("1") {
             panic!("Opt-in required: DEVFLOW_GITDIAGRAM_LIVE_TEST=1");
         }
-        let response=call_mcp(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"DevFlow-live-test","version":env!("CARGO_PKG_VERSION")}}}),None).expect("initialize");
+        let response=call_mcp(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"Formyx-live-test","version":env!("CARGO_PKG_VERSION")}}}),None).expect("initialize");
         assert!(response
             .result
             .as_ref()

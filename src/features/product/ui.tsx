@@ -26,6 +26,8 @@ import {
 import { useProduct } from './context';
 
 export const ACCENT_PRESETS = [
+  '#694185',
+  '#a78bca',
   '#635bff',
   '#7770db',
   '#2563eb',
@@ -244,7 +246,7 @@ export function ColorSwatches({
       <input
         type="color"
         aria-label={label ?? 'Custom color'}
-        value={/^#[0-9a-f]{6}$/i.test(value) ? value : '#635bff'}
+        value={/^#[0-9a-f]{6}$/i.test(value) ? value : '#694185'}
         onChange={(e) => onChange(e.target.value)}
       />
     </div>

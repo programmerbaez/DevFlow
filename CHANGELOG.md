@@ -2,6 +2,9 @@
 
 ## Cambios sin publicar
 
+- Nueva identidad Formyx (antes DevFlow): logo original de hormiga, iconos nativos macOS/Windows, título de ventana, onboarding, barra lateral, Wiki, Acerca de y documentación. Paleta violeta por defecto en claro/oscuro; las preferencias guardadas conservan su valor.
+- Se mantienen identificador Tauri, crate/binario Rust, rutas SQLite, Keychain/Credential Manager, Client ID de GitHub y formato de intercambio para proteger la continuidad de datos. Versión 1.0.0 sin cambios; empaquetado nativo pendiente.
+
 - Estabilización: directorios de datos de macOS y Windows, detección de linaje de migración, bloqueo SQLite entre procesos y publicación recuperable de una copia verificada sin reemplazar bases independientes. Respaldo antes de actualizar esquemas existentes.
 - OAuth: renovación serializada, persistencia de credenciales rotadas antes de nuevas peticiones, reintento de persistencia y desconexión con errores del almacén seguro visibles.
 - Wiki: comprobación local de frescura sin escribir progreso; comprobación de SHA remoto por identidad GitHub cuando es posible, manteniendo caché offline.

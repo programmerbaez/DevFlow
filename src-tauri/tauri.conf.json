@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "DevFlow",
+  "productName": "Formyx",
   "version": "1.0.0",
   "identifier": "com.andresbaez.devflow",
   "build": {
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "DevFlow",
+        "title": "Formyx",
         "width": 1120,
         "height": 740,
         "minWidth": 640,

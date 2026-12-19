@@ -1,7 +1,7 @@
 # Arquitectura
 
 ```text
-DevFlow/
+<raíz del repositorio>/
 ├── src/
 │   ├── app/                 # Shell, rutas, inicialización y contexto global
 │   ├── components/ui/       # Componentes reutilizables compatibles con shadcn
@@ -33,3 +33,5 @@ DevFlow/
 La UI invoca comandos Tauri por `features/product/model.ts`. `Context` comparte instantáneas y selección; `App.tsx` coordina navegación y mutaciones. El workspace contextual usa rutas de proyecto, valida el proyecto contra el espacio de trabajo activo y recuerda la última ruta. `architecture.rs` consume únicamente la generación Wiki activa y cachea por proyecto/revisión/id de generación Wiki/engine (`static-tree-v2`); `architecture_get` consulta la caché y `architecture_generate` fuerza regeneración. El grafo estructural deduplica nodos y aristas mediante identificadores/claves deterministas y guarda evidencia/confianza en relaciones de estructura. No consulta proveedores externos ni infiere relaciones semánticas de imports, llamadas u otros flujos.
 
 SQLite es fuente de verdad. La migración 003 respalda la base de datos antes de aplicar el cambio y conserva tareas al asignarlas a columnas por proyecto. `product.rs` contiene las operaciones de la candidata; su separación posterior en submódulos CRUD, respaldos e intercambio es una mejora de mantenimiento recomendada. Las operaciones críticas son transaccionales. GitHub utiliza un cliente HTTP con destino fijo y sin redirecciones. La app no contiene servidor remoto.
+
+La identidad visible es Formyx; los nombres internos de almacenamiento y el identificador Tauri heredados de DevFlow permanecen por compatibilidad. Los recursos de marca están en `public/` y `src-tauri/icons/`.

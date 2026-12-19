@@ -1,8 +1,18 @@
-# DevFlow 1.0.0 — candidata de código fuente
+# Formyx 1.0.0 — candidata de código fuente
+
+<img src="public/formyx.webp" width="144" alt="Logo de Formyx: hormiga en grabado sobre violeta" />
+
+**Organiza tu código. Construye en equipo.**
 
 Centro de gestión de proyectos de software local-first, gratuito y de código abierto. Desarrollador: **Andrés Báez**. Licencia MIT. Aplicación de escritorio Rust + Tauri + React + SQLite.
 
 > Esta entrega incorpora módulos de las doce etapas iniciales y las principales áreas del roadmap. No es un instalador ni una release nativa certificada. La compilación y las pruebas completas corresponden al entorno de destino. Consulta `docs/VERIFICACION.md` y las limitaciones de este README.
+
+## Identidad y actualización desde DevFlow
+
+Formyx es el nuevo nombre de DevFlow. El logo original suministrado se conserva en `public/formyx.webp`; los iconos PNG, ICO e ICNS se derivan de él.
+
+Para conservar la instalación lógica y los datos existentes, se mantienen el identificador Tauri `com.andresbaez.devflow`, los directorios y nombres de SQLite, las claves del almacén seguro, el formato de intercambio y el Client ID de GitHub. Los acentos personalizados se mantienen; si no se guardó uno, el tema utiliza los nuevos violetas. No se requiere reimportar repositorios por el cambio de nombre. Cierra DevFlow antes de instalar Formyx y conserva un respaldo. La coexistencia o sustitución del instalador anterior debe verificarse nativamente; el nombre de aplicación cambia pero la identidad técnica permanece.
 
 ## Características implementadas en el código
 
@@ -39,7 +49,7 @@ No requiere Homebrew, Docker, Electron, un servidor de base de datos, cuenta o v
 Descomprime el ZIP en una carpeta nueva. Si ya utilizaste una versión anterior, cierra todas sus instancias y crea una copia de tus datos antes de migrar.
 
 ```bash
-cd DevFlow
+cd /ruta/al/proyecto
 bash scripts/check-env.sh
 npm install
 npm run dev
@@ -113,7 +123,7 @@ La restauración de una copia requiere que el esquema coincida con la versión a
 ## Limitaciones y decisiones explícitas
 
 - La build macOS Intel se completó en este entorno; la compatibilidad de ejecución en cada versión de Monterey, Apple Silicon y Windows/WebView2 debe verificarse en sus plataformas. No se han probado APIs reales de GitHub.
-- OAuth Device Flow usa por defecto el Client ID público oficial de la GitHub App y queda habilitado en compilaciones macOS y Windows; desarrolladores externos pueden sobrescribirlo con `DEVFLOW_GITHUB_CLIENT_ID`. No requiere `.env` ni Client Secret. La conexión real sigue requiriendo verificar Device Flow habilitado en GitHub. Véase `docs/GITHUB_OAUTH_SETUP.md`. La sincronización periódica depende de que DevFlow siga abierta; no hay webhooks, escritura remota ni resolución bidireccional de conflictos. La validación automatizada no acredita interacción real con GitHub ni aceptación end-to-end.
+- OAuth Device Flow usa por defecto el Client ID público oficial de la GitHub App y queda habilitado en compilaciones macOS y Windows; desarrolladores externos pueden sobrescribirlo con `DEVFLOW_GITHUB_CLIENT_ID`. No requiere `.env` ni Client Secret. La conexión real sigue requiriendo verificar Device Flow habilitado en GitHub. Véase `docs/GITHUB_OAUTH_SETUP.md`. La sincronización periódica depende de que Formyx siga abierta; no hay webhooks, escritura remota ni resolución bidireccional de conflictos. La validación automatizada no acredita interacción real con GitHub ni aceptación end-to-end.
 - La colaboración es intercambio manual de copias y responsables locales; no hay cuentas compartidas, fusión automática, servidor de colaboración ni edición simultánea.
 - El editor es un editor Markdown por bloques, no un clon completo de Notion (sin bloques de bases de datos, multimedia remota o colaboración en vivo).
 - Las automatizaciones tienen un disparador por estado y una acción de prioridad. No existe un motor general de workflows, temporizadores o scripts.

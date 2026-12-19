@@ -1,6 +1,6 @@
 # Instrucciones permanentes para agentes de programación
 
-DevFlow es una aplicación local-first, MIT, desarrollada por Andrés Báez. Lee README, STRUCTURE, ROADMAP y docs/VERIFICACION antes de modificar.
+Formyx (antes DevFlow) es una aplicación local-first, MIT, desarrollada por Andrés Báez. Lee README, STRUCTURE, ROADMAP y docs/VERIFICACION antes de modificar.
 
 - Equipo principal: MacBook Pro A1707 Intel, macOS Monterey 12.7.6, VS Code, Zsh, MacPorts opcional. No instalar Homebrew, Docker, Electron ni modificar configuraciones globales sin permiso.
 - Objetivos: macOS 12+ Intel/ARM64 y Windows 10+ x64; ARM64 Windows adicional. No afirmar compatibilidad sin comprobar compilación y ejecución.

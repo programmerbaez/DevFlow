@@ -8,10 +8,10 @@ Imports y llamadas no se determinan y se enumeran como relaciones no disponibles
 
 ## Proveedores, privacidad y licencia
 
-| Proveedor | Situación documentada | Estado en DevFlow |
+| Proveedor | Situación documentada | Estado en Formyx |
 |---|---|---|
 | Analizador local | Usa árbol Wiki persistido; funciona sobre la generación ya creada | Disponible sin petición de red |
 | DeepWiki-Open | MIT; documentación de despliegue self-host Docker/Helm; no se identificó API pública/MCP estable documentada | No configurado/no disponible |
 | GitDiagram | MIT; documenta MCP público hospedado y ruta `/owner/repo.md` | Disponible por MCP para diagramas públicos previamente generados, con consentimiento explícito; repositorios privados no admitidos |
 
-La licencia MIT no garantiza un servicio gratuito sin cuotas. DevFlow no envía fuentes ni credenciales a los proveedores externos. GitDiagram recibe únicamente el identificador público después de verificar el nombre y el ID en GitHub; resultados antiguos sin identidad verificada se ocultan hasta volver a consultar. La vista interactiva acepta un subconjunto seguro de flowcharts, nunca ejecuta HTML o Mermaid de terceros. Otros formatos conservan el código original. Véase ESTABILIZACION.md.
+La licencia MIT no garantiza un servicio gratuito sin cuotas. Formyx no envía fuentes ni credenciales a los proveedores externos. GitDiagram recibe únicamente el identificador público después de verificar el nombre y el ID en GitHub; resultados antiguos sin identidad verificada se ocultan hasta volver a consultar. La vista interactiva acepta un subconjunto seguro de flowcharts, nunca ejecuta HTML o Mermaid de terceros. Otros formatos conservan el código original. Véase ESTABILIZACION.md.

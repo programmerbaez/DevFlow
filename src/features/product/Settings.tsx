@@ -21,6 +21,7 @@ import { api, text, type Row } from './model';
 import { useProduct } from './context';
 import { Empty, EntityActions, ProjectRequired, Title } from './Views';
 import { AvatarChip, ColorSwatches, PriorityBadge, StatusBadge, formatBytes } from './ui';
+import { BrandLogo } from '../../components/BrandLogo';
 import type { DatabaseInfo } from '../../lib/database';
 
 type BackupList = { directory: string; files: { name: string; bytes: number }[] };
@@ -91,6 +92,15 @@ export function Settings() {
   }, []);
 
   const settings = c.data.settings;
+  const [systemDark, setSystemDark] = useState(() => window.matchMedia('(prefers-color-scheme: dark)').matches);
+  useEffect(() => {
+    const media = window.matchMedia('(prefers-color-scheme: dark)');
+    const apply = () => setSystemDark(media.matches);
+    media.addEventListener('change', apply);
+    apply();
+    return () => media.removeEventListener('change', apply);
+  }, []);
+  const darkTheme = settings.theme === 'dark' || ((settings.theme ?? 'system') === 'system' && systemDark);
   const currentTheme = settings.theme ?? 'system';
   const themeOptions = [
     { value: 'system', label: c.t('Sistema', 'System'), icon: Laptop },
@@ -141,7 +151,7 @@ export function Settings() {
               {c.t('Color de acento', 'Accent color')}
             </span>
             <ColorSwatches
-              value={settings.accent ?? '#635bff'}
+              value={settings.accent ?? (darkTheme ? '#a78bca' : '#694185')}
               onChange={(hex) => void c.set('accent', hex)}
               label={c.t('Color de acento', 'Accent color')}
             />
@@ -353,8 +363,11 @@ export function Settings() {
       <Exchange />
 
       <div className="module section-space">
-        <h2>{c.t('Acerca de DevFlow', 'About DevFlow')}</h2>
-        <p style={{ fontWeight: 600, margin: '4px 0' }}>DevFlow 1.0.0 · Andrés Báez · MIT</p>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+          <BrandLogo size={48} />
+          <h2 style={{ margin: 0 }}>{c.t('Acerca de Formyx', 'About Formyx')}</h2>
+        </div>
+        <p style={{ fontWeight: 600, margin: '4px 0' }}>Formyx 1.0.0 · Andrés Báez · MIT</p>
         <p className="muted" style={{ margin: '2px 0' }}>Rust · Tauri · React · SQLite</p>
         <p className="muted" style={{ margin: '6px 0 0', fontSize: 12.5 }}>
           {c.t('Versión candidata sin certificación de compilación.', 'Release candidate without verified native compilation.')}
@@ -1220,7 +1233,7 @@ function Exchange() {
       {path && <p className="path">{path}</p>}
 
       <label style={{ marginTop: 10 }}>
-        <span>{c.t('Importar paquete DevFlow (máximo 10 MB)', 'Import DevFlow package (maximum 10 MB)')}</span>
+        <span>{c.t('Importar paquete Formyx / DevFlow (máximo 10 MB)', 'Import Formyx / DevFlow package (maximum 10 MB)')}</span>
         <input
           type="file"
           accept=".json,application/json"

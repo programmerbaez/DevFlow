@@ -422,7 +422,7 @@ fn migrate(conn: &mut Connection, path: &Path) -> AppResult<()> {
     if !known && other {
         return Err(AppError::new(
             "schema_version",
-            "El archivo no pertenece a DevFlow. No se modificará.",
+            "El archivo no pertenece a Formyx (antes DevFlow). No se modificará.",
         ));
     }
     tx.execute_batch(

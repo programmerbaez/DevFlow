@@ -392,7 +392,7 @@ fn oauth_client() -> AppResult<Client> {
         .timeout(Duration::from_secs(10))
         .connect_timeout(Duration::from_secs(5))
         .redirect(reqwest::redirect::Policy::none())
-        .user_agent("DevFlow/1.0")
+        .user_agent("Formyx/1.0")
         .build()
         .map_err(|_| err("No se pudo preparar la conexión."))
 }
@@ -462,7 +462,7 @@ fn client() -> AppResult<Client> {
         .timeout(Duration::from_secs(25))
         .connect_timeout(Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::none())
-        .user_agent("DevFlow/1.0")
+        .user_agent("Formyx/1.0")
         .build()
         .map_err(|_| err("No se pudo preparar la conexión."))
 }
@@ -589,7 +589,7 @@ fn get_conditional_retry(
 // Metadata checks are deliberately bounded and do not perform long rate-limit retries.
 fn metadata_once(url: reqwest::Url, token: Option<&str>) -> AppResult<Value> {
     let c = client()?;
-    let mut request = c.get(url).header("User-Agent", "DevFlow").header("Accept", "application/vnd.github+json");
+    let mut request = c.get(url).header("User-Agent", "Formyx").header("Accept", "application/vnd.github+json");
     if let Some(token) = token { request = request.bearer_auth(token); }
     let response = request.send().map_err(|_| AppError::new("offline", "GitHub no está disponible."))?;
     if !response.status().is_success() {

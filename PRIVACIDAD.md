@@ -1,6 +1,6 @@
 # Privacidad
 
-DevFlow está diseñado para almacenar localmente espacios de trabajo, proyectos, tareas, documentos, responsables, reglas, preferencias y actividad. No requiere cuenta, registro ni servicio remoto para usar las funciones locales. No incorpora telemetría propia ni publicidad.
+Formyx (antes DevFlow) está diseñado para almacenar localmente espacios de trabajo, proyectos, tareas, documentos, responsables, reglas, preferencias y actividad. No requiere cuenta, registro ni servicio remoto para usar las funciones locales. No incorpora telemetría propia ni publicidad.
 
 La integración GitHub solo se activa por acción del usuario. Device Flow abre la verificación en el navegador predeterminado y consulta GitHub mediante HTTPS. Una sesión recordada se guarda únicamente en Keychain (macOS) o Credential Manager (Windows); si el almacén falla, la conexión es temporal en memoria. Desconectar elimina la sesión local, no revoca automáticamente el acceso en GitHub. La caché permanece en SQLite al desconectar. La autorización no equivale a instalar la App ni a seleccionar repositorios.
 

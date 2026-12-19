@@ -2,7 +2,7 @@
 [package]
 name = "devflow"
 version = "1.0.0"
-description = "Centro local de desarrollo de software"
+description = "Formyx — centro local de desarrollo de software"
 authors = ["Andrés Báez"]
 edition = "2021"
 license = "MIT"

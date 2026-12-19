@@ -122,7 +122,7 @@ export function Wiki() {
       {!projectId ? null : <section className="dashboard">
         <div className="page-title">
           <div>
-            <h1><BookMarked size={20} aria-hidden="true" /> DevFlow Wiki</h1>
+            <h1><BookMarked size={20} aria-hidden="true" /> Formyx Wiki</h1>
             <p className="muted">{c.t('Documentación técnica estática del código fuente. Las generaciones guardadas están disponibles sin conexión.', 'Static source-code documentation. Saved generations are available offline.')}</p>
           </div>
           <div className="page-title-actions">

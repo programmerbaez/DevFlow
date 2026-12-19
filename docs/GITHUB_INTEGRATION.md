@@ -2,7 +2,7 @@
 
 ## Autorización y acceso
 
-La aplicación implementa OAuth Device Flow para una GitHub App. **Continuar con GitHub** solicita un código y abre `https://github.com/login/device`; el usuario completa la autorización en GitHub mientras DevFlow consulta el resultado. El flujo requiere Device Flow habilitado en la App y `DEVFLOW_GITHUB_CLIENT_ID` en la compilación. También existe conexión mediante token introducido por el usuario.
+La aplicación implementa OAuth Device Flow para una GitHub App. **Continuar con GitHub** solicita un código y abre `https://github.com/login/device`; el usuario completa la autorización en GitHub mientras Formyx consulta el resultado. El flujo requiere Device Flow habilitado en la App y `DEVFLOW_GITHUB_CLIENT_ID` en la compilación. También existe conexión mediante token introducido por el usuario.
 
 Autorizar la cuenta no instala la GitHub App ni concede acceso por sí solo a todos los repositorios privados. La instalación en una cuenta u organización y la selección de repositorios son pasos distintos; los permisos de instalación determinan qué recursos puede consultar la App. Repositorios públicos pueden consultarse sin autenticar. Para privados se necesita acceso autorizado a esos repositorios. Projects v2 puede requerir permisos de Projects y aprobación de la organización. Mantén permisos mínimos y de solo lectura.
 
