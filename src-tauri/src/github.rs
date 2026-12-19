@@ -42,6 +42,7 @@ struct Credentials {
 pub struct Session {
     credentials: Mutex<Option<Credentials>>,
     refresh_lock: Mutex<()>,
+    persistence_pending: AtomicBool,
     remember: Mutex<bool>,
     device: Mutex<Option<Arc<AtomicBool>>>,
     device_code: Mutex<Option<String>>,
@@ -144,8 +145,9 @@ impl Session {
     pub(crate) fn token(&self) -> AppResult<Option<String>> {
         let _refresh_guard = self.refresh_lock.lock().map_err(|_| err("Sesión no disponible."))?;
         if let Some(mut c) = self.credentials()? {
-            if is_expiring(c.expires_at, 60) {
-                refresh_credentials(&mut c)?;
+            let expired = is_expiring(c.expires_at, 60);
+            if expired { refresh_credentials(&mut c)?; }
+            if expired || self.persistence_pending.load(Ordering::SeqCst) {
                 let remember = *self
                     .remember
                     .lock()
@@ -154,60 +156,87 @@ impl Session {
             }
             return Ok(Some(c.access_token));
         }
-        if let Ok(entry) = keyring::Entry::new("com.andresbaez.devflow", OAUTH_KEY) {
-            if let Ok(value) = entry.get_password() {
-                if let Ok(saved) = serde_json::from_str::<StoredCredentials>(&value) {
-                    if saved.expires_in.map_or(true, |s| s > 0) {
-                        let mut creds = Credentials::from(saved);
-                        if is_expiring(creds.expires_at, 60) {
-                            refresh_credentials(&mut creds)?;
-                        }
-                        let encoded = serde_json::to_string(&StoredCredentials::from(&creds))
-                            .map_err(|_| AppError::new("secure_store", "No se pudo preparar la sesión segura."))?;
-                        entry.set_password(&encoded).map_err(|_| AppError::new("secure_store", "No se pudo guardar la sesión segura."))?;
-                        let token = creds.access_token.clone();
-                        *self
-                            .credentials
-                            .lock()
-                            .map_err(|_| err("Sesión no disponible."))? = Some(creds);
-                        return Ok(Some(token));
-                    }
-                }
-            }
+        let Some(saved) = Self::read_saved()? else { return Ok(None); };
+        let mut creds = Credentials::from(saved);
+        if is_expiring(creds.expires_at, 60) { refresh_credentials(&mut creds)?; }
+        self.save(creds.clone(), true)?;
+        Ok(Some(creds.access_token))
+    }
+
+    fn read_saved() -> AppResult<Option<StoredCredentials>> {
+        let entry = keyring::Entry::new("com.andresbaez.devflow", OAUTH_KEY)
+            .map_err(|_| AppError::new("secure_store", "No se pudo acceder al almacén seguro."))?;
+        match entry.get_password() {
+            Ok(value) => serde_json::from_str(&value).map(Some)
+                .map_err(|_| AppError::new("secure_store", "La sesión guardada no es válida.")),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(_) => Err(AppError::new("secure_store", "No se pudo leer el almacén seguro.")),
         }
-        Ok(None)
+    }
+
+    fn restore(&self) -> AppResult<Value> {
+        let _guard = self.refresh_lock.lock().map_err(|_| err("Sesión no disponible."))?;
+        let (mut creds, remember) = if let Some(creds) = self.credentials()? {
+            let remember = *self.remember.lock().map_err(|_| err("Sesión no disponible."))?;
+            (creds, remember)
+        } else {
+            let Some(saved) = Self::read_saved()? else { return Ok(Value::Null); };
+            (Credentials::from(saved), true)
+        };
+        let mut refreshed = false;
+        if is_expiring(creds.expires_at, 60) {
+            refresh_credentials(&mut creds)?;
+            // Persist rotated credentials before any further network request.
+            self.save(creds.clone(), remember)?;
+            refreshed = true;
+        }
+        if self.persistence_pending.load(Ordering::SeqCst) {
+            self.save(creds.clone(), remember)?;
+        }
+        let client = client()?;
+        let user = match get(&client, "/user", Some(&creds.access_token)) {
+            Err(error) if error.code == "auth_required" && !refreshed && creds.refresh_token.is_some() => {
+                refresh_credentials(&mut creds)?;
+                self.save(creds.clone(), remember)?;
+                get(&client, "/user", Some(&creds.access_token))?
+            }
+            result => result?,
+        };
+        creds.login = string(&user, "login");
+        creds.avatar = string(&user, "avatar_url");
+        self.save(creds.clone(), remember)?;
+        Ok(json!({"login": creds.login, "avatar": creds.avatar}))
+    }
+
+    fn delete_saved() -> AppResult<()> {
+        let entry = keyring::Entry::new("com.andresbaez.devflow", OAUTH_KEY)
+            .map_err(|_| AppError::new("secure_store", "No se pudo acceder al almacén seguro."))?;
+        match entry.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(_) => Err(AppError::new("secure_store", "No se pudo borrar la sesión guardada.")),
+        }
     }
 
     fn save(&self, c: Credentials, remember: bool) -> AppResult<()> {
+        // A rotation may have invalidated the old refresh token. Retain the new
+        // credentials in memory even if the secure store fails; retry persistence.
+        *self.credentials.lock().map_err(|_| err("Sesión no disponible."))? = Some(c.clone());
+        *self.remember.lock().map_err(|_| err("Sesión no disponible."))? = remember;
+        self.persistence_pending.store(true, Ordering::SeqCst);
         if remember {
-            if let Ok(entry) = keyring::Entry::new("com.andresbaez.devflow", OAUTH_KEY) {
-                let serialized = serde_json::to_string(&StoredCredentials::from(&c))
-                    .map_err(|_| AppError::new("secure_store", "No se pudo preparar la sesión segura."))?;
-                entry
-                    .set_password(&serialized)
-                    .map_err(|_| AppError::new("secure_store", "No se pudo guardar la sesión en el almacén seguro."))?;
-                *self
-                    .remember
-                    .lock()
-                    .map_err(|_| err("Sesión no disponible."))? = true;
-            } else {
-                return Err(AppError::new("secure_store", "No se pudo acceder al almacén seguro."));
-            }
+            let entry = keyring::Entry::new("com.andresbaez.devflow", OAUTH_KEY)
+                .map_err(|_| AppError::new("secure_store", "No se pudo acceder al almacén seguro."))?;
+            let serialized = serde_json::to_string(&StoredCredentials::from(&c))
+                .map_err(|_| AppError::new("secure_store", "No se pudo preparar la sesión segura."))?;
+            entry.set_password(&serialized)
+                .map_err(|_| AppError::new("secure_store", "No se pudo guardar la sesión en el almacén seguro."))?;
         } else {
-            if let Ok(entry) = keyring::Entry::new("com.andresbaez.devflow", OAUTH_KEY) {
-                let _ = entry.delete_credential();
-            }
-            *self
-                .remember
-                .lock()
-                .map_err(|_| err("Sesión no disponible."))? = false;
+            Self::delete_saved()?;
         }
-        *self
-            .credentials
-            .lock()
-            .map_err(|_| err("Sesión no disponible."))? = Some(c);
+        self.persistence_pending.store(false, Ordering::SeqCst);
         Ok(())
     }
+
 }
 
 struct SyncAllGuard<'a> {
@@ -305,12 +334,11 @@ struct StoredCredentials {
 
 impl From<StoredCredentials> for Credentials {
     fn from(saved: StoredCredentials) -> Self {
-        let now = unix_now();
         Self {
             access_token: saved.access_token,
             refresh_token: saved.refresh_token,
-            expires_at: saved.expires_at.or_else(|| saved.expires_in.map(|s| now.saturating_add(s))),
-            refresh_expires_at: saved.refresh_expires_at.or_else(|| saved.refresh_expires_in.map(|s| now.saturating_add(s))),
+            expires_at: saved.expires_at.or_else(|| saved.expires_in.map(|_| 0)),
+            refresh_expires_at: saved.refresh_expires_at,
             login: saved.login,
             avatar: saved.avatar,
         }
@@ -558,6 +586,52 @@ fn get_conditional_retry(
     unreachable!("retry attempts are bounded")
 }
 
+// Metadata checks are deliberately bounded and do not perform long rate-limit retries.
+fn metadata_once(url: reqwest::Url, token: Option<&str>) -> AppResult<Value> {
+    let c = client()?;
+    let mut request = c.get(url).header("User-Agent", "DevFlow").header("Accept", "application/vnd.github+json");
+    if let Some(token) = token { request = request.bearer_auth(token); }
+    let response = request.send().map_err(|_| AppError::new("offline", "GitHub no está disponible."))?;
+    if !response.status().is_success() {
+        return Err(AppError::new("github_metadata", "No se pudo verificar la metadata de GitHub."));
+    }
+    let mut bytes = Vec::new();
+    response.take(1_048_577).read_to_end(&mut bytes)?;
+    if bytes.len() > 1_048_576 { return Err(err("Metadata demasiado grande.")); }
+    serde_json::from_slice(&bytes).map_err(|_| err("Metadata inválida."))
+}
+
+pub(crate) fn wiki_current_revision(repository_id: i64, token: Option<&str>) -> AppResult<String> {
+    if repository_id <= 0 { return Err(err("ID de repositorio inválido.")); }
+    let url = reqwest::Url::parse(&format!("https://api.github.com/repositories/{repository_id}"))
+        .map_err(|_| err("URL no válida."))?;
+    let repo = metadata_once(url, token)?;
+    if repo["id"].as_i64() != Some(repository_id) { return Err(err("Identidad remota no válida.")); }
+    let (owner, name) = parse_repo(repo["full_name"].as_str().unwrap_or(""))?;
+    let branch = repo["default_branch"].as_str().filter(|b| !b.is_empty())
+        .ok_or_else(|| err("Rama predeterminada desconocida."))?;
+    let mut commits = reqwest::Url::parse(&format!("https://api.github.com/repos/{owner}/{name}/commits"))
+        .map_err(|_| err("URL no válida."))?;
+    commits.query_pairs_mut().append_pair("sha", branch).append_pair("per_page", "1");
+    let value = metadata_once(commits, token)?;
+    value[0]["sha"].as_str().filter(|s| valid_sha(s)).map(str::to_owned)
+        .ok_or_else(|| err("SHA desconocido."))
+}
+
+pub(crate) fn verify_public_repository(full_name: &str, expected_id: Option<i64>) -> AppResult<i64> {
+    let (owner, name) = parse_repo(full_name)?;
+    let url = reqwest::Url::parse(&format!("https://api.github.com/repos/{owner}/{name}")).map_err(|_| err("URL no válida."))?;
+    let meta = metadata_once(url, None)?;
+    let id = meta["id"].as_i64().filter(|id| *id > 0)
+        .ok_or_else(|| err("Identidad de repositorio no verificada."))?;
+    if meta["private"].as_bool() != Some(false) || meta["visibility"].as_str() != Some("public")
+        || !meta["full_name"].as_str().is_some_and(|name| name.eq_ignore_ascii_case(full_name))
+        || expected_id.is_some_and(|expected| expected != id) {
+        return Err(err("No se pudo verificar que el repositorio vinculado siga siendo público."));
+    }
+    Ok(id)
+}
+
 fn get(client: &Client, path: &str, token: Option<&str>) -> AppResult<Value> {
     get_conditional(client, path, token, None)?
         .body
@@ -610,8 +684,11 @@ pub(crate) async fn wiki_source_snapshot(
         let branch = repo["default_branch"].as_str().filter(|s| !s.is_empty())
             .ok_or_else(|| err("Rama predeterminada no disponible."))?;
         cancelled()?;
-        if !valid_segment(branch) { return Err(err("Rama predeterminada no válida.")); }
-        let commit = get(&c, &format!("/repos/{owner}/{name}/commits/{branch}"), Some(&token))?;
+        let mut commit_url = reqwest::Url::parse(&format!("https://api.github.com/repos/{owner}/{name}/commits"))
+            .map_err(|_| err("URL no válida."))?;
+        commit_url.query_pairs_mut().append_pair("sha", branch).append_pair("per_page", "1");
+        let commits = metadata_once(commit_url, Some(&token))?;
+        let commit = &commits[0];
         let revision = commit["sha"].as_str().filter(|s| valid_sha(s))
             .ok_or_else(|| err("SHA de commit no válido."))?.to_owned();
         let tree_sha = commit["commit"]["tree"]["sha"].as_str().filter(|s| valid_sha(s))
@@ -925,7 +1002,13 @@ pub async fn github_connect(session: tauri::State<'_, Session>, token: String) -
     }
     let t = token.clone();
     let user = background(move || get(&client()?, "/user", Some(&t))).await?;
-    session.set(Some(token))?;
+    {
+        let _guard = session.refresh_lock.lock().map_err(|_| err("Sesión no disponible."))?;
+        session.save(Credentials {
+            access_token: token, refresh_token: None, expires_at: None, refresh_expires_at: None,
+            login: string(&user, "login"), avatar: string(&user, "avatar_url"),
+        }, false)?;
+    }
     Ok(json!({"login": user["login"]}))
 }
 
@@ -1162,7 +1245,10 @@ pub async fn github_oauth_poll(
         .map_err(|_| err("Sesión no disponible."))?
         .take()
     {
-        session.save(credentials, remember)?;
+        {
+            let _guard = session.refresh_lock.lock().map_err(|_| err("Sesión no disponible."))?;
+            session.save(credentials, remember)?;
+        }
     }
     drop(active);
     if let Ok(mut active) = session.device.lock() {
@@ -1201,65 +1287,23 @@ fn cancel_oauth(session: &Session) -> AppResult<()> {
 }
 
 #[tauri::command]
-pub async fn github_oauth_restore(session: tauri::State<'_, Session>) -> AppResult<Value> {
-    let stored = background(|| {
-        let entry = keyring::Entry::new("com.andresbaez.devflow", OAUTH_KEY)
-            .map_err(|_| AppError::new("secure_store", "No se pudo acceder al almacén seguro."))?;
-        let value = match entry.get_password() {
-            Ok(value) => value,
-            Err(keyring::Error::NoEntry) => return Ok(None),
-            Err(_) => return Err(AppError::new("secure_store", "No se pudo leer el almacén seguro.")),
-        };
-        let saved = serde_json::from_str::<StoredCredentials>(&value)
-            .map_err(|_| AppError::new("secure_store", "La sesión guardada no es válida."))?;
-        Ok(Some((entry, saved)))
-    })
-    .await?;
-    let Some((entry, saved)) = stored else {
-        return Ok(Value::Null);
-    };
-    let mut credentials = Credentials::from(saved);
-    if is_expiring(credentials.expires_at, 60) {
-        refresh_credentials(&mut credentials)?;
-    }
-    let token = credentials.access_token.clone();
-    let user = background(move || get(&client()?, "/user", Some(&token))).await?;
-    if credentials.login.is_empty() {
-        credentials.login = string(&user, "login");
-    }
-    if credentials.avatar.is_empty() {
-        credentials.avatar = string(&user, "avatar_url");
-    }
-    let encoded = serde_json::to_string(&StoredCredentials::from(&credentials))
-        .map_err(|_| err("No se pudo preparar la sesión segura."))?;
-    background(move || {
-        entry
-            .set_password(&encoded)
-            .map_err(|_| AppError::new("secure_store", "No se pudo guardar la sesión renovada."))
-    })
-    .await?;
-    *session
-        .credentials
-        .lock()
-        .map_err(|_| err("Sesión no disponible."))? = Some(credentials.clone());
-    *session
-        .remember
-        .lock()
-        .map_err(|_| err("Sesión no disponible."))? = true;
-    Ok(json!({"login": credentials.login, "avatar": credentials.avatar}))
+pub async fn github_oauth_restore(app: tauri::AppHandle) -> AppResult<Value> {
+    use tauri::Manager;
+    background(move || app.state::<Session>().restore()).await
 }
 
 #[tauri::command]
-pub fn github_disconnect(session: tauri::State<'_, Session>) -> AppResult<()> {
-    cancel_oauth(&session)?;
-    if let Ok(entry) = keyring::Entry::new("com.andresbaez.devflow", OAUTH_KEY) {
-        let _ = entry.delete_credential();
-    }
-    *session
-        .remember
-        .lock()
-        .map_err(|_| err("Sesión no disponible."))? = false;
-    session.set(None)
+pub async fn github_disconnect(app: tauri::AppHandle) -> AppResult<()> {
+    use tauri::Manager;
+    background(move || {
+        let session = app.state::<Session>();
+        cancel_oauth(&session)?;
+        let _guard = session.refresh_lock.lock().map_err(|_| err("Sesión no disponible."))?;
+        Session::delete_saved()?;
+        *session.remember.lock().map_err(|_| err("Sesión no disponible."))? = false;
+        session.persistence_pending.store(false, Ordering::SeqCst);
+        session.set(None)
+    }).await
 }
 
 #[tauri::command]
@@ -2459,7 +2503,8 @@ mod tests {
             "avatar":""
         })).unwrap();
         let migrated = Credentials::from(legacy);
-        assert!(migrated.expires_at.unwrap() >= unix_now() + 3599);
+        assert_eq!(migrated.expires_at, Some(0));
+        assert_eq!(migrated.refresh_expires_at, None);
         let serialized = serde_json::to_value(StoredCredentials::from(&migrated)).unwrap();
         assert!(serialized["expires_at"].as_u64().is_some());
         assert!(serialized.get("expires_in").is_none());

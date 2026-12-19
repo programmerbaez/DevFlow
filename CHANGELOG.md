@@ -2,7 +2,13 @@
 
 ## Cambios sin publicar
 
-- Wiki: generación incremental por SHA-256 de contenido, reutilización de símbolos sin guardar texto fuente nuevo y estado local de obsolescencia; las fuentes GitHub se muestran como desconocidas hasta verificar su revisión remota. Parser Tree-sitter amplía declaraciones y firmas; las detecciones siguen siendo estáticas e incompletas.
+- Estabilización: directorios de datos de macOS y Windows, detección de linaje de migración, bloqueo SQLite entre procesos y publicación recuperable de una copia verificada sin reemplazar bases independientes. Respaldo antes de actualizar esquemas existentes.
+- OAuth: renovación serializada, persistencia de credenciales rotadas antes de nuevas peticiones, reintento de persistencia y desconexión con errores del almacén seguro visibles.
+- Wiki: comprobación local de frescura sin escribir progreso; comprobación de SHA remoto por identidad GitHub cuando es posible, manteniendo caché offline.
+- GitDiagram: verificación pública previa, aislamiento de resultados por identidad del repositorio, descarte de respuestas obsoletas y vista interactiva limitada a flowcharts seguros; código Mermaid original disponible. Exportación PNG local sin ampliar CSP.
+- Carga diferida de Wiki/Architecture, alias Vite compatible con rutas Windows, actualizaciones dentro de versiones mayores existentes y CI de verificación. Resultados y límites en docs/ESTABILIZACION.md.
+
+- Wiki: generación incremental por SHA-256 de contenido, reutilización de símbolos sin guardar texto fuente nuevo y estado local de obsolescencia; las fuentes GitHub se muestran como desconocidas si no se puede verificar su revisión remota. Parser Tree-sitter amplía declaraciones y firmas; las detecciones siguen siendo estáticas e incompletas.
 - Architecture: grafo estructural local derivado de la Wiki cacheada y proveedores configurables. GitDiagram consulta mediante MCP diagramas públicos previamente generados, con consentimiento explícito y caché local; DeepWiki permanece no disponible porque no se encontró una API pública de consumo documentada.
 - Proveedores de análisis: configuración global y por proyecto; resultados externos normalizados y consultables offline. La consulta GitDiagram solo transmite el identificador de un repositorio GitHub público vinculado, nunca código fuente ni credenciales; la revisión del artefacto externo no se verifica.
 - DevFlow Wiki contextual por proyecto: análisis estático acotado de carpetas locales o repositorios GitHub vinculados en una revisión fijada, generaciones SQLite versionadas, progreso/cancelación, navegación, búsqueda, árbol y exportación Markdown offline. Detecciones de rutas, frameworks y arquitectura son heurísticas; no sustituye revisión manual ni ejecuta código analizado.

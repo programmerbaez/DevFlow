@@ -20,7 +20,7 @@ Centro de gestión de proyectos de software local-first, gratuito y de código a
 - Automatizaciones locales: al entrar una tarea a un estado, asignar una prioridad; reglas activables por proyecto.
 - Preferencias persistentes (tema, acento, idioma, selección, barra lateral, última vista), respaldo/restauración de SQLite y exportación/importación de espacios como copias independientes.
 - Architecture genera desde la Wiki activa un grafo estructural `static-tree-v2` de proyecto, directorios, archivos, lenguajes y símbolos. Deduplica nodos/aristas con claves deterministas y adjunta evidencia/confianza a relaciones estructurales; cachea por proyecto, revisión, generación Wiki activa y motor, con consulta cacheada y regeneración explícita. La UI ofrece disposición jerárquica acotada, búsqueda, filtro por tipo de nodo, selección, zoom/desplazamiento, pantalla completa y exportaciones Mermaid/SVG/PNG. No infiere relaciones semánticas (imports, llamadas, rutas, comandos, datos u otras) ni ofrece tipos de diagramas semánticos. Véase `docs/VERIFICACION.md`.
-- Proveedores de arquitectura: el análisis local sigue siendo predeterminado y funciona offline. GitDiagram utiliza su interfaz MCP pública para consultar diagramas ya existentes de repositorios públicos, solo después de consentimiento explícito para enviar el nombre `owner/repo`; no se envían código ni tokens. Los resultados se guardan por proyecto y se muestran offline, pero no se atribuyen a una revisión comprobada. DeepWiki se identifica como no disponible: no se encontró una API pública de consumo soportada. Véase `docs/VERIFICACION.md` para licencias, límites, privacidad y fuentes oficiales.
+- Proveedores de arquitectura: el análisis local sigue siendo predeterminado y funciona offline. GitDiagram utiliza su interfaz MCP pública para consultar diagramas ya existentes de repositorios públicos, solo después de consentimiento explícito para enviar el nombre `owner/repo`; no se envían código ni tokens. Los resultados se guardan por proyecto e identidad permanente del repositorio, después de comprobar públicamente su identidad en GitHub; se muestran offline y no se atribuyen a una revisión comprobada. DeepWiki se identifica como no disponible: no se encontró una API pública de consumo soportada. Véase `docs/VERIFICACION.md` para licencias, límites, privacidad y fuentes oficiales.
 
 ## Requisitos de desarrollo
 
@@ -47,7 +47,7 @@ npm run dev
 
 `npm run dev` abre la aplicación nativa de Tauri; espera el tiempo de la primera compilación. Si tienes un `package-lock.json` validado, prefiere `npm ci`. La versión web (`npm run dev:web`) no tiene acceso al backend SQLite; no es una aplicación alternativa funcional en el navegador.
 
-La primera ejecución genera la base de datos en `~/Library/Application Support/DevFlow/` (macOS) o `%LOCALAPPDATA%\DevFlow\` (Windows). No borres ni reemplaces esa base de datos si falla la compilación. Si se detecta una base anterior, se copia y verifica antes de abrirla; el original y una copia preventiva se conservan junto al origen. Si existe una base en ambas ubicaciones, la aplicación informa el conflicto sin sobrescribirlas.
+La primera ejecución genera la base de datos en `~/Library/Application Support/DevFlow/` (macOS) o `%LOCALAPPDATA%\DevFlow\` (Windows). No borres ni reemplaces esa base de datos si falla la compilación. Si se detecta una base anterior, se copia y verifica antes de abrirla; el original se conserva y una copia preventiva queda en la carpeta backups de DevFlow. Si existe una base independiente en ambas ubicaciones, la aplicación informa el conflicto sin sobrescribirlas; las copias con migración ya registrada no causan conflicto.
 
 ## Comprobaciones
 
@@ -124,3 +124,5 @@ La restauración de una copia requiere que el esquema coincida con la versión a
 ## Documentación
 
 `AGENTS.md` · `STRUCTURE.md` · `ROADMAP.md` · `CHANGELOG.md` · `SECURITY.md` · `PRIVACIDAD.md` · `CONTRIBUTING.md` · `docs/ARQUITECTURA.md` · `docs/VERIFICACION.md` · `docs/SQLITE.md` · `docs/GITHUB_INTEGRATION.md` · `docs/GITHUB_OAUTH_SETUP.md`.
+
+La revisión de estabilización local se documenta en [docs/ESTABILIZACION.md](docs/ESTABILIZACION.md). La verificación automática se puede ejecutar por pull request o manualmente; no reemplaza las pruebas en equipos con macOS 12 y Windows 10.

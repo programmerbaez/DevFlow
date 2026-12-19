@@ -36,6 +36,8 @@ pub struct ExternalResult {
     format_version: i64,
     source: String,
     repository: String,
+    #[serde(default)]
+    repository_id: Option<i64>,
     diagram_url: Option<String>,
     github_url: Option<String>,
     limitations: Vec<String>,
@@ -395,7 +397,9 @@ pub fn analysis_external_result_get(
     }
     db.with_connection(|c| {
         let raw: Option<String> = c.query_row("SELECT payload FROM analysis_external_results WHERE project_id=?1 AND provider_id=?2", (&project,&provider_id), |r| r.get(0)).optional()?;
-        raw.map(|s| serde_json::from_str(&s).map_err(|_| AppError::new("result", "Resultado almacenado no válido."))).transpose()
+        let result: Option<ExternalResult> = raw.map(|s| serde_json::from_str(&s).map_err(|_| AppError::new("result", "Resultado almacenado no válido."))).transpose()?;
+        let linked: Option<(String, bool, Option<i64>)> = c.query_row("SELECT full_name,is_private,github_id FROM github_repositories WHERE project_id=?1", [&project], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
+        Ok(result.filter(|value| linked.as_ref().is_some_and(|(name,private,id)| !*private && value.repository.eq_ignore_ascii_case(name) && value.repository_id.is_some() && value.repository_id == *id)))
     })
 }
 
@@ -413,11 +417,11 @@ pub async fn analysis_gitdiagram_query(
         ));
     }
     scoped_project(&db, &project)?;
-    let repo: (String, bool) = db.with_connection(|c| {
+    let repo: (String, bool, Option<i64>) = db.with_connection(|c| {
         c.query_row(
-            "SELECT full_name,is_private FROM github_repositories WHERE project_id=?1",
+            "SELECT full_name,is_private,github_id FROM github_repositories WHERE project_id=?1",
             [&project],
-            |r| Ok((r.get(0)?, r.get::<_, bool>(1)?)),
+            |r| Ok((r.get(0)?, r.get::<_, bool>(1)?, r.get(2)?)),
         )
         .optional()?
         .ok_or_else(|| AppError::new("repository", "No hay repositorio GitHub vinculado."))
@@ -444,16 +448,21 @@ pub async fn analysis_gitdiagram_query(
             "Identificador de repositorio inválido.",
         ));
     }
+    if repo.2.is_none() { return Err(AppError::new("repository", "Sincroniza primero la identidad de GitHub.")); }
+    let expected_id = repo.2;
     let project_for_call = project.clone();
     let repo_for_call = repo.0.clone();
     let (result,server_version) = match tauri::async_runtime::spawn_blocking(move || {
+        let verified_id = crate::github::verify_public_repository(&repo_for_call, expected_id)?;
         let (session,version)=mcp_initialize()?;
         let tools=call_mcp(json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}), session.as_deref())?.result.ok_or_else(|| AppError::new("provider_protocol","tools/list no devolvió contenido"))?;
         if !tools["tools"].as_array().is_some_and(|a| a.iter().any(|t| t["name"]=="get_repository_diagram")) {
             return Err(AppError::new("provider_protocol", "GitDiagram no anuncia get_repository_diagram."));
         }
         let response = call_mcp(json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_repository_diagram","arguments":{"repository":repo_for_call}}}), session.as_deref())?.result.ok_or_else(|| AppError::new("provider_protocol","tools/call sin resultado"))?;
-        Ok((normalize_result(&project_for_call, &repo_for_call, response)?,version))
+        let mut result = normalize_result(&project_for_call, &repo_for_call, response)?;
+        result.repository_id = Some(verified_id);
+        Ok((result,version))
     }).await.map_err(|e| AppError::new("provider_connection",e.to_string())) {
         Ok(Ok(result))=>result,
         Ok(Err(error))|Err(error)=>{
@@ -475,7 +484,12 @@ pub async fn analysis_gitdiagram_query(
             "El resultado normalizado supera el límite de almacenamiento; se conserva el resultado anterior.",
         ));
     }
-    db.with_connection(|c| { c.execute("INSERT INTO analysis_external_results(project_id,provider_id,revision,fetched_at,source,limitations,payload) VALUES (?1,'gitdiagram',NULL,?2,?3,?4,?5) ON CONFLICT(project_id,provider_id) DO UPDATE SET revision=NULL,fetched_at=excluded.fetched_at,source=excluded.source,limitations=excluded.limitations,payload=excluded.payload", (&project, &result.fetched_at, format!("{ENDPOINT} ({})",repo.0), result.limitations.join("; "), payload))?; Ok(()) })?;
+    db.with_connection(|c| {
+        let linked: Option<(String, bool, Option<i64>)> = c.query_row("SELECT full_name,is_private,github_id FROM github_repositories WHERE project_id=?1", [&project], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
+        if linked.as_ref() != Some(&repo) || repo.1 || repo.2 != result.repository_id {
+            return Err(AppError::new("repository_mismatch", "El repositorio cambió durante la consulta o su identidad aún no está sincronizada."));
+        }
+        c.execute("INSERT INTO analysis_external_results(project_id,provider_id,revision,fetched_at,source,limitations,payload) VALUES (?1,'gitdiagram',NULL,?2,?3,?4,?5) ON CONFLICT(project_id,provider_id) DO UPDATE SET revision=NULL,fetched_at=excluded.fetched_at,source=excluded.source,limitations=excluded.limitations,payload=excluded.payload", (&project, &result.fetched_at, format!("{ENDPOINT} ({})",repo.0), result.limitations.join("; "), payload))?; Ok(()) })?;
     Ok(result)
 }
 
@@ -542,6 +556,7 @@ fn normalize_result(project: &str, repo: &str, response: Value) -> AppResult<Ext
         source: valid_official_url(meta["diagramUrl"].as_str(), "gitdiagram.com")
             .unwrap_or_else(|| format!("{ENDPOINT} ({repo})")),
         repository: meta["repository"].as_str().unwrap_or(repo).to_string(),
+        repository_id: None,
         diagram_url: valid_official_url(meta["diagramUrl"].as_str(), "gitdiagram.com"),
         github_url: valid_official_url(meta["githubUrl"].as_str(), "github.com"),
         limitations: vec![

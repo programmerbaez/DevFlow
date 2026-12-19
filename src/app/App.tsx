@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import {
   AlertCircle,
@@ -46,8 +46,8 @@ import {
 } from '../features/product/Views';
 import { Automation, GitHub, Settings } from '../features/product/Settings';
 import { StatusBadge, suggestPrefix } from '../features/product/ui';
-import { Wiki } from '../features/product/Wiki';
-import { Architecture } from '../features/product/Architecture';
+const Wiki = lazy(() => import('../features/product/Wiki').then(module => ({ default: module.Wiki })));
+const Architecture = lazy(() => import('../features/product/Architecture').then(module => ({ default: module.Architecture })));
 
 function accentTokens(hex: string) {
   const match = hex.match(/^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i);
@@ -812,8 +812,8 @@ export function App() {
               <Route path="/projects/:projectId/roadmap" element={<Stages key={`milestones-${project?.id}`} table="milestones" />} />
               <Route path="/documents" element={<Documents key={project?.id} />} />
               <Route path="/projects/:projectId/documents" element={<Documents key={project?.id} />} />
-              <Route path="/projects/:projectId/wiki" element={<Wiki key={project?.id} />} />
-              <Route path="/projects/:projectId/architecture" element={<Architecture key={project?.id} />} />
+              <Route path="/projects/:projectId/wiki" element={<Suspense fallback={<p>{t("Cargando Wiki…", "Loading Wiki…")}</p>}><Wiki key={project?.id} /></Suspense>} />
+              <Route path="/projects/:projectId/architecture" element={<Suspense fallback={<p>{t("Cargando arquitectura…", "Loading architecture…")}</p>}><Architecture key={project?.id} /></Suspense>} />
               <Route path="/projects/:projectId/settings" element={<ProjectSettings />} />
               <Route path="/integrations" element={<GitHub key={project?.id} login={login} setLogin={setLogin} sessionStatus={githubSessionStatus} setSessionStatus={setGithubSessionStatus} />} />
               <Route path="/analytics" element={<Analytics />} />

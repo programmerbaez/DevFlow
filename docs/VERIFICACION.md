@@ -1,5 +1,7 @@
 # Verificación de la entrega 1.0.0
 
+**Historial de verificaciones:** las cifras y limitaciones de este documento corresponden a revisiones anteriores. Para la evidencia de esta estabilización y los límites vigentes, consultar [ESTABILIZACION.md](ESTABILIZACION.md).
+
 ## Matriz de evidencia de seis etapas
 
 | Etapa/área | Evidencia inspeccionada | Límite / aceptación pendiente |

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, errorText } from './model';
 import { useProduct } from './context';
+import { MermaidPreview } from './MermaidPreview';
 
 type Graph = {
   project: string;
@@ -26,19 +27,21 @@ export function Architecture() {
   const repositoryUrl = linkedRepo && !linkedRepo.is_private ? String(linkedRepo.full_name ?? '') : '';
   const currentProjectId = useRef(project?.id);
   currentProjectId.current = project?.id;
+  const currentRepository = useRef(repositoryUrl);
+  currentRepository.current = repositoryUrl;
   useEffect(() => {
     if (!project) { setExternal(null); setProvider('local_static'); setRepo(''); return; }
     let active = true;
-    setExternal(null); setConsent(false); setExternalError(''); setRepo(''); setExternalBusy(false);
+    setExternal(null); setConsent(false); setExternalError(''); setExternalBusy(false);
     void Promise.all([
       api<string>('analysis_provider_get', { project: project.id }),
       api<External | null>('analysis_external_result_get', { project: project.id, providerId: 'gitdiagram' }),
     ]).then(([selected, cached]) => {
       if (!active) return;
-      setProvider(selected); setExternal(cached);
+      setProvider(selected); setExternal(cached?.repository.toLowerCase() === repositoryUrl.toLowerCase() ? cached : null);
     }).catch((e) => { if (active) setExternalError(errorText(e)); });
     return () => { active = false; };
-  }, [project]);
+  }, [project, repositoryUrl]);
   useEffect(() => {
     setRepo(/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(repositoryUrl) ? repositoryUrl : '');
     setConsent(false);
@@ -136,8 +139,7 @@ export function Architecture() {
     });
     clone.setAttribute('viewBox', `0 0 ${width} ${height}`);
     const serialized = new XMLSerializer().serializeToString(clone);
-    const blob = new Blob([serialized], { type: 'image/svg+xml;charset=utf-8' });
-    const imageUrl = URL.createObjectURL(blob);
+    const imageUrl = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(serialized);
     try {
       const image = new Image();
       image.src = imageUrl;
@@ -156,20 +158,18 @@ export function Architecture() {
         canvas.toBlob((value) => value ? resolve(value) : reject(new Error('PNG export failed')), 'image/png')));
     } catch (e) {
       setError(errorText(e));
-    } finally {
-      URL.revokeObjectURL(imageUrl);
     }
   };
   return <section className="module">
     <div className="module">
       <h3>{t('Resultado externo · GitDiagram', 'External result · GitDiagram')}</h3>
-      <p className="muted">{t('El contenido se muestra como texto sin ejecutar Mermaid. La revisión no está verificada.', 'Content is displayed as plain text; Mermaid is not executed. The revision is unverified.')}</p>
+      <p className="muted">{t('Vista segura de flowcharts; el código original sigue disponible. La revisión no está verificada.', 'Safe flowchart preview; the original source remains available. The revision is unverified.')}</p>
       {external && <div>
         <p>{t('Obtenido', 'Fetched')}: {external.fetchedAt} · {t('Revisión', 'Revision')}: {external.revision ?? t('no verificada', 'unverified')} · {t('Formato', 'Format')} v{external.formatVersion}</p>
         <p>{t('Repositorio', 'Repository')}: {external.repository} · {t('Fuente', 'Source')}: {external.source}</p>
         <h4>{t('Resumen', 'Summary')}</h4><pre style={{ whiteSpace: 'pre-wrap' }}>{external.summary}</pre>
         {[...external.components, ...external.relationships, ...external.explanations].map((line, i) => <p key={i}>{line}</p>)}
-        {external.mermaid && <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{external.mermaid}</pre>}
+        {external.mermaid && <><MermaidPreview key={external.repository + external.fetchedAt} source={external.mermaid} /><details><summary>{t('Código Mermaid original', 'Original Mermaid source')}</summary><pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{external.mermaid}</pre></details></>}
         {external.limitations.map((line) => <p className="muted" key={line}>{line}</p>)}
       </div>}
       {!external && <p className="muted">{t('No hay resultado externo guardado; el grafo local sigue disponible abajo.', 'No saved external result; the local graph remains available below.')}</p>}
@@ -182,9 +182,9 @@ export function Architecture() {
           const projectId = project?.id;
           if (!projectId) return;
           void api<External>('analysis_gitdiagram_query', { project: projectId, consent: true, confirmedRepository: repo })
-            .then((value) => { if (currentProjectId.current === projectId) setExternal(value); })
-            .catch((e) => { if (currentProjectId.current === projectId) setExternalError(errorText(e)); })
-            .finally(() => { if (currentProjectId.current === projectId) setExternalBusy(false); });
+            .then((value) => { if (currentProjectId.current === projectId && currentRepository.current === repo) setExternal(value); })
+            .catch((e) => { if (currentProjectId.current === projectId && currentRepository.current === repo) setExternalError(errorText(e)); })
+            .finally(() => { if (currentProjectId.current === projectId && currentRepository.current === repo) setExternalBusy(false); });
         }}>{externalBusy ? t('Consultando…', 'Querying…') : t('Consultar GitDiagram', 'Query GitDiagram')}</button>
       </>}
       {externalError && <p role="alert" className="error-banner">{externalError}</p>}
@@ -223,7 +223,7 @@ export function Architecture() {
         <button type="button" onClick={() => svgRef.current?.parentElement?.requestFullscreen()}>{t('Pantalla completa', 'Fullscreen')}</button>
       </div>
       {nodes.length > visibleNodes.length && <p className="muted">{t(`Mostrando ${visibleNodes.length} de ${nodes.length} nodos; refine la búsqueda.`, `Showing ${visibleNodes.length} of ${nodes.length} nodes; refine your search.`)}</p>}
-      <div style={{ overflow: 'auto', height: '65vh', border: '1px solid var(--border)', marginTop: 12, touchAction: 'none' }} onWheel={e => { if (e.ctrlKey) { e.preventDefault(); setScale(v => Math.max(.5, Math.min(2, v - e.deltaY * .001))); } }} onPointerMove={e => { if (drag) setPosition({x:drag.originX+e.clientX-drag.x,y:drag.originY+e.clientY-drag.y}); }} onPointerUp={e => { if (drag) { e.currentTarget.releasePointerCapture(e.pointerId); setDrag(null); } }} onPointerCancel={() => setDrag(null)}>
+      <div style={{ overflow: 'auto', height: '65vh', border: '1px solid var(--border)', marginTop: 12, touchAction: 'none' }} onWheel={e => { if (e.ctrlKey) { e.preventDefault(); setScale(v => Math.max(.5, Math.min(2, v - e.deltaY * .001))); } }} onPointerMove={e => { if (drag) setPosition({x:drag.originX+e.clientX-drag.x,y:drag.originY+e.clientY-drag.y}); }} onPointerUp={e => { if (drag) { if (svgRef.current?.hasPointerCapture(e.pointerId)) svgRef.current.releasePointerCapture(e.pointerId); setDrag(null); } }} onPointerCancel={() => setDrag(null)}>
         <svg ref={svgRef} id="architecture-graph" role="img" aria-label={t('Grafo de arquitectura; use la lista accesible para seleccionar nodos.', 'Architecture graph; use the accessible list to select nodes.')} width={width} height={height} onPointerDown={e => { if (e.target === e.currentTarget) { e.currentTarget.setPointerCapture(e.pointerId); setDrag({x:e.clientX,y:e.clientY,originX:position.x,originY:position.y}); } }}>
           <g transform={`translate(${position.x} ${position.y}) scale(${scale})`}>
              {graph.edges.map((edge,i) => { const a=byId.get(edge.from),b=byId.get(edge.to); return a&&b?<g key={`${edge.from}:${edge.to}:${edge.relation}:${i}`}><line x1={a.x+100} y1={a.y+28} x2={b.x+100} y2={b.y+28} stroke="#7b8794" /><text x={(a.x+b.x)/2+100} y={(a.y+b.y)/2+24} fill="#566273" fontSize="9">{edge.relation}</text></g>:null; })}
