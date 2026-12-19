@@ -2,6 +2,7 @@
 use crate::{database::Database, domain, errors::{AppError, AppResult}, wiki_parser};
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -9,8 +10,9 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+const ANALYZER_VERSION: &str = "0.6";
 const MAX_FILES: usize = 1200;
-const MAX_FILE: u64 = 262_144;
+const MAX_FILE: u64 = 262144;
 const MAX_BYTES: u64 = 12 * 1024 * 1024;
 const MAX_DEPTH: usize = 12;
 const EXCLUDED_DIRS: &[&str] = &["node_modules", "target", "vendor", "dist", "build", ".git", ".venv", "venv", "__pycache__", ".next", ".cache"];
@@ -38,13 +40,36 @@ static RUNS: OnceLock<Runs> = OnceLock::new();
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Symbol { pub(crate) name: String, pub(crate) kind: String, pub(crate) line: usize }
 #[derive(Serialize, Deserialize, Clone)]
-pub struct TreeFile { pub(crate) path: String, pub(crate) language: String, pub(crate) symbols: Vec<Symbol>, #[serde(skip)] source_text: String }
+pub struct TreeFile { pub(crate) path: String, pub(crate) language: String, pub(crate) symbols: Vec<Symbol>, #[serde(default)] content_sha256: String, #[serde(skip)] source_text: String }
 #[derive(Serialize, Deserialize, Clone)]
-pub struct Generation { id: String, pub(crate) revision: String, generated_at: String, analyzer_version: String, files_processed: usize, markdown: String, pub(crate) tree: Vec<TreeFile>, errors: Vec<String>, limitations: Vec<String> }
+pub struct Generation { id: String, pub(crate) revision: String, #[serde(default)] source_identity: String, generated_at: String, analyzer_version: String, files_processed: usize, markdown: String, pub(crate) tree: Vec<TreeFile>, errors: Vec<String>, limitations: Vec<String> }
 #[derive(Serialize)]
 pub struct Progress { files_processed: usize, files_total: Option<usize> }
 #[derive(Serialize)]
 pub struct State { source: Option<serde_json::Value>, status: String, progress: Progress, stale: bool, current: Option<Generation>, error: Option<String> }
+
+fn source_stale(kind: &str, path: Option<&str>, current: Option<&Generation>) -> Option<bool> {
+    if kind != "local" { return None; }
+    let generation = current?;
+    let root = std::fs::canonicalize(path?).ok()?;
+    if !root.is_dir() { return Some(true); }
+    if generation.source_identity != format!("local:{}", root.to_string_lossy()) { return Some(true); }
+    let mut files = Vec::new();
+    let mut bytes = 0;
+    let mut hash = Sha256::new();
+    let cancel = AtomicBool::new(false);
+    let connection = rusqlite::Connection::open_in_memory().ok()?;
+    let mut limitations = Vec::new();
+    let previous = if generation.analyzer_version == ANALYZER_VERSION {
+        generation.tree.iter().cloned().map(|file| (file.path.clone(), file)).collect()
+    } else {
+        HashMap::new()
+    };
+    if scan(&root, &root, 0, &cancel, &mut files, &mut bytes, "", &connection,
+        &mut hash, &previous, &mut limitations).is_err() { return None; }
+    let revision = format!("local:sha256:{:x}", hash.finalize());
+    Some(generation.revision != revision || generation.analyzer_version != ANALYZER_VERSION || !limitations.is_empty())
+}
 
 pub(crate) fn scope_project(db: &Database, p: &str) -> AppResult<()> {
     domain::id(p)?;
@@ -59,7 +84,7 @@ fn excluded(p: &Path) -> bool {
 fn push_limitation(limitations: &mut Vec<String>, text: String) {
     if !limitations.contains(&text) { limitations.push(text); }
 }
-fn scan(root: &Path, here: &Path, depth: usize, cancel: &AtomicBool, out: &mut Vec<TreeFile>, bytes: &mut u64, project: &str, db: &rusqlite::Connection, revision: &mut u64, limitations: &mut Vec<String>) -> AppResult<()> {
+fn scan(root: &Path, here: &Path, depth: usize, cancel: &AtomicBool, out: &mut Vec<TreeFile>, bytes: &mut u64, project: &str, db: &rusqlite::Connection, revision: &mut Sha256, previous: &HashMap<String, TreeFile>, limitations: &mut Vec<String>) -> AppResult<()> {
     if cancel.load(Ordering::SeqCst) { return Err(err("Análisis cancelado.")); }
     if depth > MAX_DEPTH {
         push_limitation(limitations, format!("Se alcanzó el límite de profundidad ({MAX_DEPTH})."));
@@ -81,7 +106,7 @@ fn scan(root: &Path, here: &Path, depth: usize, cancel: &AtomicBool, out: &mut V
         if excluded(&p) { continue; }
         let meta = std::fs::symlink_metadata(&p)?;
         if meta.file_type().is_symlink() { continue; }
-        if meta.is_dir() { scan(root, &p, depth + 1, cancel, out, bytes, project, db, revision, limitations)?; }
+        if meta.is_dir() { scan(root, &p, depth + 1, cancel, out, bytes, project, db, revision, previous, limitations)?; }
         else if meta.is_file() && meta.len() <= MAX_FILE && bytes.saturating_add(meta.len()) <= MAX_BYTES && out.len() < MAX_FILES {
             let canonical = std::fs::canonicalize(&p)?;
             if !canonical.starts_with(root) {
@@ -93,11 +118,18 @@ fn scan(root: &Path, here: &Path, depth: usize, cancel: &AtomicBool, out: &mut V
             let Ok(text) = std::str::from_utf8(&data) else { continue };
             *bytes += data.len() as u64;
             let path = p.strip_prefix(root).unwrap_or(&p).to_string_lossy().replace('\\', "/");
-            let parsed = wiki_parser::analyze(&path, text);
-            if let Some(limitation) = parsed.limitation { push_limitation(limitations, format!("{path}: {limitation}")); }
-            let found = parsed.symbols.into_iter().map(|s| Symbol { name:s.name, kind:s.kind, line:s.line }).collect();
-            for byte in path.as_bytes().iter().chain(data.iter()) { *revision ^= *byte as u64; *revision = revision.wrapping_mul(0x100000001b3); }
-            out.push(TreeFile { path, language: parsed.language, symbols: found, source_text: text.to_owned() });
+            let content_sha256 = format!("{:x}", Sha256::digest(&data));
+            revision.update((path.len() as u64).to_be_bytes());
+            revision.update(path.as_bytes());
+            revision.update(content_sha256.as_bytes());
+            let (language, found) = if let Some(cached) = previous.get(&path).filter(|f| f.content_sha256 == content_sha256 && !f.content_sha256.is_empty()) {
+                (cached.language.clone(), cached.symbols.clone())
+            } else {
+                let parsed = wiki_parser::analyze(&path, text);
+                if let Some(limitation) = parsed.limitation { push_limitation(limitations, format!("{path}: {limitation}")); }
+                (parsed.language, parsed.symbols.into_iter().map(|s| Symbol { name:s.name, kind:s.kind, line:s.line }).collect())
+            };
+            out.push(TreeFile { path, language, symbols: found, content_sha256, source_text: text.to_owned() });
             if out.len() % 10 == 0 {
                 save_run_state(db, project, "analyzing", out.len(), None, None)
                     .map_err(|e| err(&format!("No se pudo guardar el progreso: {e}")))?;
@@ -267,8 +299,17 @@ pub fn wiki_get_state(db: tauri::State<'_, Database>, project: String) -> AppRes
     let current = payload.map(|x| serde_json::from_str(&x).map_err(|_| err("La generación guardada está dañada."))).transpose()?;
     let run = db.with_connection(|c| Ok(c.query_row("SELECT status,files_processed,files_total,error FROM wiki_run_state WHERE project_id=?1", [&project], |r| Ok((r.get::<_,String>(0)?,r.get::<_,usize>(1)?,r.get::<_,Option<usize>>(2)?,r.get::<_,Option<String>>(3)?))).optional()?))?;
     let (status, files, total, error) = run.unwrap_or(("idle".into(),0,None,None));
-    let source = source.map(|(kind,path)| serde_json::json!({"kind":kind,"label":path.and_then(|p|Path::new(&p).file_name().map(|n|n.to_string_lossy().to_string())),"revision":null}));
-    Ok(State { source, status, progress: Progress { files_processed: files, files_total: total }, stale: false, current, error })
+    let stale = source.as_ref().and_then(|(kind,path)| source_stale(kind,path.as_deref(),current.as_ref()));
+    let (status, stale) = if status == "analyzing" || status == "running" { (status, stale.unwrap_or(false)) }
+        else if status == "failed" { ("error".into(), stale.unwrap_or(false)) }
+        else if status == "cancelled" { ("pending".into(), stale.unwrap_or(false)) }
+        else if current.as_ref().is_some_and(|generation| !generation.limitations.is_empty()) { ("partial".into(), stale.unwrap_or(false)) }
+        else if current.is_none() { ("pending".into(), false) }
+        else if stale == Some(true) { ("outdated".into(), true) }
+        else if stale.is_none() { ("unknown".into(), false) }
+        else { ("updated".into(), false) };
+    let source = source.map(|(kind,path)| serde_json::json!({"kind":kind,"label":path.as_deref().and_then(|p|Path::new(p).file_name().map(|n|n.to_string_lossy().to_string())),"revision":current.as_ref().map(|generation|generation.revision.clone())}));
+    Ok(State { source, status, progress: Progress { files_processed: files, files_total: total }, stale, current, error })
 }
 #[tauri::command]
 pub async fn wiki_generate(db: tauri::State<'_, Database>, session: tauri::State<'_, crate::github::Session>, project: String) -> AppResult<serde_json::Value> {
@@ -322,6 +363,11 @@ pub async fn wiki_generate(db: tauri::State<'_, Database>, session: tauri::State
         let worker_dbpath = dbpath.clone();
         let worker_project_name = project_name.clone();
         let worker_project_description = project_description.clone();
+        let previous: Option<Generation> = rusqlite::Connection::open(&dbpath)
+            .ok()
+            .and_then(|connection| connection.query_row("SELECT payload FROM wiki_generations WHERE project_id=?1 AND active=1", [&work_project], |row| row.get::<_, String>(0)).optional().ok().flatten())
+            .and_then(|payload| serde_json::from_str(&payload).ok());
+        let previous_files: HashMap<String, TreeFile> = previous.filter(|generation| generation.analyzer_version == ANALYZER_VERSION).map(|generation| generation.tree.into_iter().map(|file| (file.path.clone(), file)).collect()).unwrap_or_default();
         let worker_source_name = repo_name.unwrap_or_else(||path.as_ref().and_then(|p|Path::new(p).file_name()).and_then(|n|n.to_str()).unwrap_or("carpeta local").to_owned());
         let worker = tauri::async_runtime::spawn_blocking(move || -> AppResult<Generation> {
             let connection = rusqlite::Connection::open(&worker_dbpath).map_err(|e|err(&e.to_string()))?;
@@ -335,27 +381,35 @@ pub async fn wiki_generate(db: tauri::State<'_, Database>, session: tauri::State
                 let total = snapshot.files.len();
                 for (index, file) in snapshot.files.into_iter().enumerate() {
                     if work_flag.load(Ordering::SeqCst) { return Err(err("Análisis cancelado.")); }
-                    let parsed = wiki_parser::analyze(&file.path, &file.text);
-                    if let Some(limitation) = parsed.limitation { limitations.push(format!("{}: {}",file.path,limitation)); }
-                    tree.push(TreeFile { path:file.path, language:parsed.language, symbols:parsed.symbols.into_iter().map(|s|Symbol{name:s.name,kind:s.kind,line:s.line}).collect(), source_text:file.text });
+                    let digest = format!("{:x}", Sha256::digest(file.text.as_bytes()));
+                    let (language, symbols) = if let Some(cached) = previous_files.get(&file.path).filter(|cached| cached.content_sha256 == digest && !cached.content_sha256.is_empty()) {
+                        (cached.language.clone(), cached.symbols.clone())
+                    } else {
+                        let parsed = wiki_parser::analyze(&file.path, &file.text);
+                        if let Some(limitation) = parsed.limitation { limitations.push(format!("{}: {}",file.path,limitation)); }
+                        (parsed.language, parsed.symbols.into_iter().map(|s|Symbol{name:s.name,kind:s.kind,line:s.line}).collect())
+                    };
+                    tree.push(TreeFile { path:file.path, language, symbols, content_sha256:digest, source_text:file.text });
                     if (index + 1) % 10 == 0 {
                         save_run_state(&connection,&work_project,"analyzing",index + 1,Some(total),None).map_err(|e|err(&format!("No se pudo guardar el progreso: {e}")))?;
                     }
                 }
             } else {
-                let root = root.ok_or_else(||err("Fuente local ausente."))?;
-                let mut hash = 0xcbf29ce484222325u64;
-                scan(&root,&root,0,&work_flag,&mut tree,&mut bytes,&work_project,&connection,&mut hash,&mut limitations)?;
-                revision = format!("local:fnv1a64:{hash:016x}");
+                let root = root.as_ref().ok_or_else(||err("Fuente local ausente."))?;
+                let mut hash = Sha256::new();
+                scan(&root,&root,0,&work_flag,&mut tree,&mut bytes,&work_project,&connection,&mut hash,&previous_files,&mut limitations)?;
+                revision = format!("local:sha256:{:x}", hash.finalize());
             }
             if work_flag.load(Ordering::SeqCst) { return Err(err("Análisis cancelado.")); }
             let markdown = render_markdown(&worker_project_name,&worker_project_description,&worker_source_name,&revision,&tree);
-            Ok(Generation { id:work_id, revision, generated_at:SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs().to_string(), analyzer_version:"0.5".into(), files_processed:tree.len(), markdown, tree, errors:vec![], limitations })
+            let source_identity = if let Some(root) = root.as_ref() { format!("local:{}", root.to_string_lossy()) } else { format!("github:{}", repository_id.unwrap_or_default()) };
+            Ok(Generation { id:work_id, revision, source_identity, generated_at:SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs().to_string(), analyzer_version:ANALYZER_VERSION.into(), files_processed:tree.len(), markdown, tree, errors:vec![], limitations })
         }).await;
         let final_result = match worker {
             Ok(Ok(generation)) if !flag.load(Ordering::SeqCst) => {
+                let partial = !generation.limitations.is_empty() || !generation.errors.is_empty();
                 match rusqlite::Connection::open(&dbpath).and_then(|mut connection| publish_generation(&mut connection,&proj,&generation)) {
-                    Ok(()) => Ok(()),
+                    Ok(()) => Ok(partial),
                     Err(e) => Err(err(&format!("No se pudo publicar la Wiki: {e}"))),
                 }
             }
@@ -363,7 +417,12 @@ pub async fn wiki_generate(db: tauri::State<'_, Database>, session: tauri::State
             Ok(Err(e)) => Err(e),
             Err(e) => Err(err(&format!("El analizador terminó inesperadamente: {e}"))),
         };
-        let status = if final_result.is_ok() { "complete" } else if flag.load(Ordering::SeqCst) { "cancelled" } else { "failed" };
+        let status = match final_result {
+            Ok(true) => "partial",
+            Ok(false) => "complete",
+            Err(_) if flag.load(Ordering::SeqCst) => "cancelled",
+            Err(_) => "failed",
+        };
         let message = final_result.as_ref().err().map(|e| e.to_string());
         let processed = db_state_files(&dbpath,&proj).unwrap_or(0);
         if let Ok(connection) = rusqlite::Connection::open(&dbpath) {
@@ -390,6 +449,12 @@ mod tests {
     use super::*;
     use rusqlite::Connection;
 
+    #[test]
+    fn remote_freshness_is_unknown_and_missing_local_generation_is_pending() {
+        assert_eq!(source_stale("github", None, None), None);
+        assert_eq!(source_stale("local", Some("/missing/devflow-wiki"), None), None);
+    }
+
     fn test_connection() -> Connection {
         let connection = Connection::open_in_memory().unwrap();
         connection
@@ -414,6 +479,7 @@ mod tests {
         Generation {
             id: id.into(),
             revision: format!("local:{id}"),
+            source_identity: "local:test".into(),
             generated_at: "2026-12-18T00:00:00Z".into(),
             analyzer_version: "test".into(),
             files_processed: 1,
@@ -424,18 +490,18 @@ mod tests {
         }
     }
 
-    fn scan_dir(root: &Path, db: &Connection, cancel: &AtomicBool) -> (Vec<TreeFile>, u64, Vec<String>) {
+fn scan_dir(root: &Path, db: &Connection, cancel: &AtomicBool) -> (Vec<TreeFile>, String, Vec<String>) {
         let root = std::fs::canonicalize(root).unwrap();
         let mut files = Vec::new();
         let mut bytes = 0;
-        let mut revision = 0xcbf29ce484222325;
+        let mut revision = Sha256::new();
         let mut limitations = Vec::new();
         scan(
             &root, &root, 0, cancel, &mut files, &mut bytes, "project",
-            db, &mut revision, &mut limitations,
+            db, &mut revision, &HashMap::new(), &mut limitations,
         )
         .unwrap();
-        (files, revision, limitations)
+        (files, format!("{:x}", revision.finalize()), limitations)
     }
 
     #[test]
@@ -489,6 +555,33 @@ mod tests {
     }
 
     #[test]
+    fn incremental_scan_reuses_matching_hash_and_only_publishes_current_paths() {
+        let root = std::env::temp_dir().join(format!("wiki-incremental-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let source = "pub fn actual() {}";
+        std::fs::write(root.join("new.rs"), source).unwrap();
+        let cached = TreeFile {
+            path: "new.rs".into(),
+            language: "Rust".into(),
+            symbols: vec![Symbol { name: "reused".into(), kind: "function_item".into(), line: 1 }],
+            content_sha256: format!("{:x}", Sha256::digest(source.as_bytes())),
+            source_text: String::new(),
+        };
+        let mut prior = HashMap::new();
+        prior.insert(cached.path.clone(), cached.clone());
+        let canonical = std::fs::canonicalize(&root).unwrap();
+        let mut files = Vec::new();
+        let mut bytes = 0;
+        let mut revision = Sha256::new();
+        scan(&canonical, &canonical, 0, &AtomicBool::new(false), &mut files, &mut bytes, "project",
+            &test_connection(), &mut revision, &prior, &mut Vec::new()).unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].path, "new.rs");
+        assert_eq!(files[0].symbols[0].name, "reused");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn cancellation_stops_before_reading_sources() {
         let root = std::env::temp_dir().join(format!("wiki-cancel-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
@@ -496,10 +589,10 @@ mod tests {
         let connection = test_connection();
         let mut files = Vec::new();
         let mut bytes = 0;
-        let mut revision = 0xcbf29ce484222325;
+        let mut revision = Sha256::new();
         let error = scan(
             &root, &root, 0, &AtomicBool::new(true), &mut files, &mut bytes,
-            "project", &connection, &mut revision, &mut Vec::new(),
+            "project", &connection, &mut revision, &HashMap::new(), &mut Vec::new(),
         )
         .unwrap_err();
         assert!(error.to_string().contains("cancel"));

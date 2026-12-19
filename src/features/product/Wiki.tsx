@@ -64,6 +64,15 @@ export function Wiki() {
   }, [analyzing, projectId, refresh]);
 
   const generation = state?.current ?? null;
+  const wikiStatus: Record<string, string> = {
+    updated: c.t('Actualizada', 'Up to date'),
+    outdated: c.t('Desactualizada', 'Outdated'),
+    pending: c.t('Pendiente de generar', 'Pending generation'),
+    analyzing: c.t('Analizando', 'Analyzing'),
+    partial: c.t('Parcial: hay elementos sin analizar', 'Partial: some items were not analyzed'),
+    error: c.t('Error de análisis', 'Analysis error'),
+    unknown: c.t('Estado remoto desconocido; no se pudo verificar la revisión actual', 'Remote status unknown; current revision could not be verified'),
+  };
   const linkedRepo = c.data.github_repositories.find((row) => row.project_id === projectId && Number(row.github_id) > 0);
   const selectSource = (sourceKind: 'local' | 'github') => {
     if (!projectId) return;
@@ -148,9 +157,7 @@ export function Wiki() {
               <div style={{ width: state?.progress.files_total ? `${Math.min(100, state.progress.files_processed / state.progress.files_total * 100)}%` : '4%' }} />
             </div>
           </div>}
-          {state?.stale && <p className="pill section-space">{c.t('La fuente cambió; esta documentación puede estar desactualizada.', 'Source changed; this documentation may be stale.')}</p>}
-          {state?.status && !['idle', 'running', 'analyzing', 'complete', 'completed'].includes(state.status) &&
-            <p className="muted">{c.t('Estado del análisis', 'Analysis status')}: {state.status}</p>}
+          {state?.status && <p className="pill section-space" role="status">{wikiStatus[state.status] ?? state.status}</p>}
           {state?.error && <p className="error-banner" role="alert">{state.error}</p>}
           {loadError && <p className="error-banner" role="alert">{loadError}</p>}
         </div>
@@ -198,7 +205,10 @@ export function Wiki() {
               </div>
               <div className="section-space">
                 <small className="muted">{c.t('Revisión', 'Revision')}: {generation.revision} · {generation.generated_at}</small>
-                {selectedPath && <p className="wiki-reference"><FileCode2 size={13}/>{selectedPath}</p>}
+                {selectedPath && <div className="wiki-reference"><FileCode2 size={13}/><code>{selectedPath}</code>
+                  <span>{tree.find((file) => file.path === selectedPath)?.language}</span>
+                  {tree.find((file) => file.path === selectedPath)?.symbols.map((symbol) => <span key={`${symbol.line}:${symbol.name}`}>{symbol.kind} {symbol.name} · {symbol.line}</span>)}
+                </div>}
                 {!!generation.limitations.length && <><h3>{c.t('Limitaciones', 'Limitations')}</h3><ul>{generation.limitations.map((item) => <li key={item}>{item}</li>)}</ul></>}
                 {!!generation.errors.length && <><h3>{c.t('Errores', 'Errors')}</h3><ul>{generation.errors.map((item, i) => <li key={`${i}:${item}`}>{item}</li>)}</ul></>}
               </div>

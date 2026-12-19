@@ -49,6 +49,10 @@ La implementación incluye migraciones de esquema 005/006, selector nativo local
 
 El análisis de manifiestos, frameworks, rutas, entradas, comandos Tauri y SQL es parcial/heurístico; los hallazgos se presentan como detecciones o inferencias con limitaciones. No se ha verificado la compatibilidad MSRV/ABI de todas las gramáticas Tree-sitter con Rust 1.77.2 ni ejecutado la integración Wiki dentro de un WebView Tauri. La validación anterior no prueba llamadas GitHub reales, cancelación de red en producción ni fidelidad semántica completa. No se debe tratar esta implementación como aceptación completa.
 
+### Incrementalidad y frescura en desarrollo
+
+Las generaciones nuevas guardan SHA-256 por contenido y revisión local determinista; se reutilizan símbolos por ruta y hash si coincide la versión del analizador. El árbol activo se reemplaza en transacción y el texto fuente no se incluye en generaciones nuevas. La frescura local vuelve a recorrer la carpeta seleccionada; GitHub se informa como desconocido porque no se consulta el SHA actual de la rama. Cambiar de carpeta local marca desactualizada. El parser enumera declaraciones/signaturas disponibles para las gramáticas instaladas, no resuelve llamadas/imports dinámicos ni equivale a un compilador. No hay aún reporte explícito de altas/modificaciones/bajas/renombres, límites configurables, navegador de contenido fuente on-demand ni fixture de respuestas GitHub.
+
 ## Cambios de almacenamiento (pendientes de repetir en esta revisión)
 
 - La ruta de producción ahora se elige explícitamente por plataforma; probar en macOS `~/Library/Application Support/DevFlow/` y Windows `%LOCALAPPDATA%\DevFlow\`.
