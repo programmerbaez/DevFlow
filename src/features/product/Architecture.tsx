@@ -7,8 +7,8 @@ type Graph = {
   revision: string;
   engine: string;
   providers: { id: string; available: boolean; metadata: unknown }[];
-  nodes: { id: string; label: string; kind: string }[];
-  edges: { from: string; to: string; relation: string }[];
+  nodes: { id: string; label: string; kind: string; file?: string; line?: number; evidence?: string }[];
+  edges: { from: string; to: string; relation: string; evidence?: string }[];
   unavailable_relations: string[];
 };
 type Result = { graph: Graph; mermaid: string };
@@ -25,23 +25,65 @@ export function Architecture() {
   const [busy, setBusy] = useState(false);
   const [drag, setDrag] = useState<{ x: number; y: number; originX: number; originY: number } | null>(null);
   const svgRef = useRef<SVGSVGElement>(null);
+  const requestId = useRef(0);
 
   const load = useCallback(async (generate = false) => {
-    if (!project) return;
+    if (!project) { setResult(null); return; }
+    const request = ++requestId.current;
+    const projectId = project.id;
     setBusy(true);
     setError('');
     try {
-      const value = await api<Result>(generate ? 'architecture_generate' : 'architecture_get', { project: project.id });
-      setResult(value);
-    } catch (e) { setError(errorText(e)); }
-    finally { setBusy(false); }
+      const value = await api<Result>(generate ? 'architecture_generate' : 'architecture_get', { project: projectId });
+      if (request === requestId.current) setResult(value);
+    } catch (e) { if (request === requestId.current) setError(errorText(e)); }
+    finally { if (request === requestId.current) setBusy(false); }
   }, [project]);
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    requestId.current++;
+    const sequence = requestId;
+    setResult(null);
+    setSelected('');
+    void load();
+    return () => { sequence.current++; };
+  }, [load]);
   const graph = result?.graph;
   const nodes = useMemo(() => (graph?.nodes ?? []).filter((n) =>
     (kind === 'all' || n.kind === kind) && `${n.label} ${n.id}`.toLowerCase().includes(query.toLowerCase())), [graph, kind, query]);
-  const width = 900, height = Math.max(480, Math.ceil(nodes.length / 3) * 84);
-  const placements = nodes.map((node, i) => ({ node, x: 50 + (i % 3) * 280, y: 35 + Math.floor(i / 3) * 84 }));
+  const visibleNodes = useMemo(() => nodes.slice(0, 300), [nodes]);
+  const width = 1100, height = Math.max(480, visibleNodes.length * 88);
+  const placements = useMemo(() => {
+    const visible = new Set(visibleNodes.map(n => n.id));
+    const incoming = new Map<string, number>();
+    const outgoing = new Map<string, string[]>();
+    visibleNodes.forEach(n => { incoming.set(n.id, 0); outgoing.set(n.id, []); });
+    graph?.edges.forEach(e => {
+      if (visible.has(e.from) && visible.has(e.to)) {
+        outgoing.get(e.from)?.push(e.to);
+        incoming.set(e.to, (incoming.get(e.to) ?? 0) + 1);
+      }
+    });
+    const level = new Map<string, number>();
+    const queue = visibleNodes.filter(n => !incoming.get(n.id)).map(n => n.id);
+    queue.forEach(id => level.set(id, 0));
+    for (let i = 0; i < queue.length; i++) {
+      const id = queue[i], nextLevel = (level.get(id) ?? 0) + 1;
+      (outgoing.get(id) ?? []).forEach(to => {
+        level.set(to, Math.max(level.get(to) ?? 0, nextLevel));
+        const degree = (incoming.get(to) ?? 0) - 1;
+        incoming.set(to, degree);
+        if (!degree) queue.push(to);
+      });
+    }
+    const groups = new Map<number, typeof visibleNodes>();
+    visibleNodes.forEach(n => {
+      const depth = level.get(n.id) ?? 0;
+      groups.set(depth, [...(groups.get(depth) ?? []), n]);
+    });
+    return [...groups.entries()].flatMap(([depth, group]) => group.map((node, i) => ({
+      node, x: 30 + depth * 300, y: 30 + i * 88,
+    })));
+  }, [visibleNodes, graph]);
   const byId = new Map(placements.map((p) => [p.node.id, p]));
   const download = (name: string, type: string, data: string | Blob) => {
     const url = URL.createObjectURL(data instanceof Blob ? data : new Blob([data], { type }));
@@ -55,6 +97,8 @@ export function Architecture() {
     clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
     clone.setAttribute('width', String(width));
     clone.setAttribute('height', String(height));
+    clone.setAttribute('viewBox', `0 0 ${width} ${height}`);
+    clone.querySelector('g')?.removeAttribute('transform');
     clone.querySelectorAll('[fill], [stroke]').forEach((element) => {
       if (element.getAttribute('fill')?.startsWith('var(')) element.setAttribute('fill', '#ffffff');
       if (element.getAttribute('stroke')?.startsWith('var(')) element.setAttribute('stroke', '#667085');
@@ -62,6 +106,7 @@ export function Architecture() {
     clone.querySelectorAll('text').forEach((element) => {
       if (element.getAttribute('fill')?.startsWith('var(')) element.setAttribute('fill', '#172b4d');
     });
+    clone.setAttribute('viewBox', `0 0 ${width} ${height}`);
     const serialized = new XMLSerializer().serializeToString(clone);
     const blob = new Blob([serialized], { type: 'image/svg+xml;charset=utf-8' });
     const imageUrl = URL.createObjectURL(blob);
@@ -70,11 +115,12 @@ export function Architecture() {
       image.src = imageUrl;
       await image.decode();
       const canvas = document.createElement('canvas');
-      canvas.width = width * 2;
-      canvas.height = height * 2;
+      const ratio = Math.min(2, 4096 / Math.max(width, height), Math.sqrt(16_000_000 / (width * height)));
+      canvas.width = Math.max(1, Math.floor(width * ratio));
+      canvas.height = Math.max(1, Math.floor(height * ratio));
       const context = canvas.getContext('2d');
       if (!context) throw new Error('Canvas is unavailable');
-      context.scale(2, 2);
+      context.scale(ratio, ratio);
       context.fillStyle = '#ffffff';
       context.fillRect(0, 0, width, height);
       context.drawImage(image, 0, 0);
@@ -99,20 +145,38 @@ export function Architecture() {
         <button type="button" aria-label={t('Acercar', 'Zoom in')} onClick={() => setScale(v => Math.min(2, v + .1))}>+</button><button type="button" aria-label={t('Alejar', 'Zoom out')} onClick={() => setScale(v => Math.max(.5, v - .1))}>−</button>
         <button type="button" onClick={() => { setScale(1); setPosition({x:0,y:0}); }}>{t('Restablecer', 'Reset')}</button>
         <button type="button" onClick={() => download('architecture.mmd','text/plain;charset=utf-8',result.mermaid)}>{t('Exportar Mermaid', 'Export Mermaid')}</button>
-        <button type="button" onClick={() => { const svg = svgRef.current; if (svg) download('architecture.svg','image/svg+xml;charset=utf-8',new XMLSerializer().serializeToString(svg)); }}>{t('Exportar SVG', 'Export SVG')}</button>
+         <button type="button" onClick={() => {
+           const svg = svgRef.current;
+           if (!svg) return;
+           const clone = svg.cloneNode(true) as SVGSVGElement;
+           clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+           clone.setAttribute('width', String(width));
+           clone.setAttribute('height', String(height));
+           clone.setAttribute('viewBox', `0 0 ${width} ${height}`);
+           clone.querySelector('g')?.removeAttribute('transform');
+           clone.querySelectorAll('[fill], [stroke]').forEach(element => {
+             if (element.getAttribute('fill')?.startsWith('var(')) element.setAttribute('fill', '#ffffff');
+             if (element.getAttribute('stroke')?.startsWith('var(')) element.setAttribute('stroke', '#667085');
+           });
+           clone.querySelectorAll('text').forEach(element => {
+             if (element.getAttribute('fill')?.startsWith('var(')) element.setAttribute('fill', '#172b4d');
+           });
+           download('architecture.svg', 'image/svg+xml;charset=utf-8', new XMLSerializer().serializeToString(clone));
+         }}>{t('Exportar SVG', 'Export SVG')}</button>
         <button type="button" onClick={() => void exportPng()}>{t('Exportar PNG', 'Export PNG')}</button>
         <button type="button" onClick={() => svgRef.current?.parentElement?.requestFullscreen()}>{t('Pantalla completa', 'Fullscreen')}</button>
       </div>
+      {nodes.length > visibleNodes.length && <p className="muted">{t(`Mostrando ${visibleNodes.length} de ${nodes.length} nodos; refine la búsqueda.`, `Showing ${visibleNodes.length} of ${nodes.length} nodes; refine your search.`)}</p>}
       <div style={{ overflow: 'auto', height: '65vh', border: '1px solid var(--border)', marginTop: 12, touchAction: 'none' }} onWheel={e => { if (e.ctrlKey) { e.preventDefault(); setScale(v => Math.max(.5, Math.min(2, v - e.deltaY * .001))); } }} onPointerMove={e => { if (drag) setPosition({x:drag.originX+e.clientX-drag.x,y:drag.originY+e.clientY-drag.y}); }} onPointerUp={e => { if (drag) { e.currentTarget.releasePointerCapture(e.pointerId); setDrag(null); } }} onPointerCancel={() => setDrag(null)}>
         <svg ref={svgRef} id="architecture-graph" role="img" aria-label={t('Grafo de arquitectura; use la lista accesible para seleccionar nodos.', 'Architecture graph; use the accessible list to select nodes.')} width={width} height={height} onPointerDown={e => { if (e.target === e.currentTarget) { e.currentTarget.setPointerCapture(e.pointerId); setDrag({x:e.clientX,y:e.clientY,originX:position.x,originY:position.y}); } }}>
           <g transform={`translate(${position.x} ${position.y}) scale(${scale})`}>
-            {graph.edges.map((edge,i) => { const a=byId.get(edge.from),b=byId.get(edge.to); return a&&b?<g key={i}><line x1={a.x+100} y1={a.y+28} x2={b.x+100} y2={b.y+28} stroke="#7b8794" /><text x={(a.x+b.x)/2+100} y={(a.y+b.y)/2+24} fill="#566273" fontSize="9">{edge.relation}</text></g>:null; })}
+             {graph.edges.map((edge,i) => { const a=byId.get(edge.from),b=byId.get(edge.to); return a&&b?<g key={`${edge.from}:${edge.to}:${edge.relation}:${i}`}><line x1={a.x+100} y1={a.y+28} x2={b.x+100} y2={b.y+28} stroke="#7b8794" /><text x={(a.x+b.x)/2+100} y={(a.y+b.y)/2+24} fill="#566273" fontSize="9">{edge.relation}</text></g>:null; })}
             {placements.map(({node,x,y}) => <g key={node.id} onClick={() => setSelected(node.id)} style={{cursor:'pointer'}}><rect x={x} y={y} width="200" height="56" rx="8" fill={selected===node.id?'#dce8ff':'#ffffff'} stroke={selected===node.id?'#2858a5':'#9aa5b1'} /><text x={x+10} y={y+23} fill="#172b4d" fontSize="12">{node.label.slice(0,28)}</text><text x={x+10} y={y+43} fill="#566273" fontSize="10">{node.kind}</text></g>)}
           </g>
         </svg>
       </div>
-      {selected && <div aria-live="polite"><p>{graph.nodes.find(n=>n.id===selected)?.label} · {graph.nodes.find(n=>n.id===selected)?.kind}</p><a href={`/projects/${project?.id}/wiki`}>{t('Abrir Wiki del proyecto', 'Open project Wiki')}</a></div>}
-      <ul aria-label={t('Nodos del diagrama', 'Diagram nodes')}>{nodes.map(n=><li key={n.id}><button type="button" aria-pressed={selected===n.id} onClick={()=>setSelected(n.id)}>{n.label} · {n.kind}</button></li>)}</ul>
+      {selected && <div aria-live="polite">{(() => { const node=graph.nodes.find(n=>n.id===selected); const incoming=graph.edges.filter(e=>e.to===selected); const outgoing=graph.edges.filter(e=>e.from===selected); return <><p>{node?.label} · {node?.kind}{node?.file && ` · ${node.file}`}{node?.line != null && `:${node.line}`}{node?.evidence && ` · ${node.evidence}`}</p><p>{t('Entrantes', 'Incoming')}: {incoming.map(e=>`${e.from} (${e.relation})`).join(', ') || '—'}</p><p>{t('Salientes', 'Outgoing')}: {outgoing.map(e=>`${e.to} (${e.relation})`).join(', ') || '—'}</p></>; })()}<a href={`/projects/${project?.id}/wiki`}>{t('Abrir Wiki del proyecto', 'Open project Wiki')}</a></div>}
+      <ul aria-label={t('Nodos del diagrama', 'Diagram nodes')}>{visibleNodes.map(n=><li key={n.id}><button type="button" aria-pressed={selected===n.id} onClick={()=>setSelected(n.id)}>{n.label} · {n.kind}</button></li>)}</ul>
     </>}
   </section>;
 }

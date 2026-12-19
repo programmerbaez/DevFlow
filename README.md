@@ -19,7 +19,7 @@ Centro de gestión de proyectos de software local-first, gratuito y de código a
 - Selección e importación de repositorios GitHub de forma múltiple: los repositorios seleccionados crean proyectos locales independientes en el espacio de trabajo activo; los ya importados se identifican y no se duplican.
 - Automatizaciones locales: al entrar una tarea a un estado, asignar una prioridad; reglas activables por proyecto.
 - Preferencias persistentes (tema, acento, idioma, selección, barra lateral, última vista), respaldo/restauración de SQLite y exportación/importación de espacios como copias independientes.
-- Architecture genera desde la Wiki activa un grafo estático de proyecto, directorios, archivos y símbolos, cacheado por revisión; no infiere relaciones de importación ni llamadas. Véase `docs/ARQUITECTURA.md`.
+- Architecture genera desde la Wiki activa un grafo estructural `static-tree-v2` de proyecto, directorios, archivos, lenguajes y símbolos. Deduplica nodos/aristas con claves deterministas y adjunta evidencia/confianza a relaciones estructurales; cachea por proyecto, revisión, generación Wiki activa y motor, con consulta cacheada y regeneración explícita. La UI ofrece disposición jerárquica acotada, búsqueda, filtro por tipo de nodo, selección, zoom/desplazamiento, pantalla completa y exportaciones Mermaid/SVG/PNG. No infiere relaciones semánticas (imports, llamadas, rutas, comandos, datos u otras) ni ofrece tipos de diagramas semánticos. Véase `docs/VERIFICACION.md`.
 
 ## Requisitos de desarrollo
 

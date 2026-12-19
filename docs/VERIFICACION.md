@@ -8,21 +8,21 @@
 | UI y dominio | Código/documentación de alcance | Sin aceptación visual, teclado ni recorrido nativo independiente |
 | Integraciones GitHub | Descripción de código y documentación | No se probaron solicitudes reales, OAuth ni repos privados en esta auditoría |
 | Wiki | Implementación descrita y resultados automatizados previos | Heurística; sin WebView, red real/cancelación de producción ni semántica completa |
-| Architecture | `src-tauri/src/architecture.rs`, `Architecture.tsx`; tests Rust y verificaciones abajo | Grafo estructural desde Wiki activa; imports/calls no detectados por Wiki y se informan como no disponibles. Sin validación visual/Tauri nativa |
+| Architecture | `src-tauri/src/architecture.rs`, `src/features/product/Architecture.tsx` | `static-tree-v2`: grafo estructural determinista con evidencia/confianza y caché por generación Wiki. UI jerárquica acotada y protección contra respuestas de proyecto obsoletas. Sin validación visual/Tauri nativa |
 | Distribución/plataformas | Requisitos y scripts documentados | No se afirma prueba nativa, Monterey, Windows, ARM, empaquetado ni firma |
 
 ### Resultados ejecutados para esta actualización
 
 - `npm run check` — correcto, TypeScript y ESLint.
-- `npm test` — correcto: 9 pruebas Vitest.
-- `npm run build:web` — correcto: 1846 módulos; bundle JavaScript 536,61 kB, aviso por superar 500 kB.
+- `npm run test` — correcto: 9 pruebas Vitest.
+- `npm run build:web` — correcto: 1846 módulos; bundle JavaScript 540,94 kB, aviso por superar 500 kB.
 - `python3 tests/test_product_schema.py -v` — correcto: 24 pruebas.
-- `cargo test --locked --lib architecture::tests` — correcto: 1 prueba de escape Mermaid.
-- `cargo check --locked` — correcto; un aviso existente por `Run.files` sin uso.
-- `cargo test --locked` — correcto: 31 pruebas en 5 suites.
-- `rustfmt --edition 2021 src/architecture.rs` — aplicado al módulo nuevo; `git diff --check` correcto.
+- `cargo test --locked --lib architecture::tests` — correcto: 2 pruebas de grafo/exportación Mermaid.
+- `cargo test --locked` — correcto: 39 pruebas en 5 suites.
+- `rustfmt --edition 2021 --check src-tauri/src/architecture.rs` — correcto.
+- `git diff --check` — correcto.
 
-Architecture lee la generación Wiki activa, cachea por proyecto/revisión/engine y construye relaciones estructurales. La vista ofrece búsqueda, filtro por tipo, selección, zoom, desplazamiento, pantalla completa y exportación Mermaid/SVG/PNG. Los proveedores DeepWiki-Open/GitDiagram están no configurados/no disponibles; no hay cliente MCP en DevFlow y no se envían fuentes.
+Architecture lee la generación Wiki activa; `architecture_get` consulta caché por proyecto/revisión/id de generación/engine y `architecture_generate` fuerza regeneración. `static-tree-v2` produce nodos estructurales de proyecto, directorio, archivo, lenguaje y símbolo; claves deterministas deduplican nodos y aristas y cada arista estructural incluye evidencia y confianza. La UI ignora respuestas antiguas al cambiar de proyecto, limita el dibujo a 300 nodos visibles, dispone nodos en niveles jerárquicos y ofrece búsqueda, filtro por tipo, selección, zoom/desplazamiento, pantalla completa y exportación Mermaid/SVG/PNG. DeepWiki-Open/GitDiagram no están integrados; no se envían fuentes.
 
 ## Resultados ejecutados
 
@@ -39,9 +39,9 @@ En el entorno de desarrollo actual:
 
 ## Architecture (alcance y límites)
 
-El grafo usa la Wiki cacheada sin volver a leer ni enviar el código fuente. Confirma pertenencia de directorios, archivos, lenguaje y símbolos según el índice Wiki. Imports, llamadas, endpoints y flujos de datos no se deducen y permanecen explícitamente no disponibles. El caché se separa por proyecto, revisión y versión del motor; si no existe Wiki activa, se solicita generarla primero.
+El grafo usa únicamente la generación Wiki activa, sin volver a leer ni enviar el código fuente. Representa pertenencia estructural de directorios, archivos, lenguaje y símbolos según el índice Wiki; la evidencia/confianza se refiere a esas relaciones estructurales, no a resolución semántica. Imports, exports, llamadas, componentes, herencia/interfaces, comunicación frontend-backend, comandos Tauri, rutas/controladores, servicios/repositorios, relaciones de bases de datos y servicios externos no están implementados como relaciones o diagramas inferidos. Los flujos de datos tampoco se deducen. La caché se separa por proyecto, revisión, id de generación Wiki y versión del motor; no hay política de poda/retención de generaciones antiguas. Si no existe Wiki activa, se solicita generarla primero.
 
-La exportación del grafo se verifica en código, pero no se probó en un navegador/Tauri nativo. DeepWiki-Open y GitDiagram no tienen adaptadores funcionales en DevFlow: no se envía información a esos servicios. Persisten pendientes pruebas de aislamiento/cache de Architecture, uso con WebView real y validación manual de accesibilidad/interacción.
+La UI dispone organización jerárquica sencilla (no Dagre/ELK), lista y límite de 300 nodos visibles, búsqueda, filtro de nodos, selección, zoom/desplazamiento, fullscreen y exportaciones Mermaid/SVG/PNG. PNG clona SVG, sustituye algunos colores variables y limita canvas a 4096 px/16 MP; las exportaciones no tienen validación automatizada integral ni prueba en WebView nativo. No se implementan agrupación plegable, minimapa, enfoque/resaltado de dependencias, filtro de aristas, diagramas alternativos ni navegación completa por teclado. DeepWiki-Open y GitDiagram no tienen adaptadores funcionales: no se envía información a esos servicios. Persisten pendientes pruebas específicas de aislamiento/cache y cambio rápido de proyecto, además de uso con WebView real y validación manual de accesibilidad/interacción.
 
 ## Wiki (validación limitada)
 

@@ -4,14 +4,15 @@ use crate::{
 };
 use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-const ENGINE: &str = "static-tree-v1";
+const ENGINE: &str = "static-tree-v2";
 
 #[derive(Serialize, Deserialize)]
 struct Graph {
     project: String,
     revision: String,
+    wiki_generation: i64,
     engine: String,
     providers: Vec<Provider>,
     nodes: Vec<Node>,
@@ -38,6 +39,8 @@ struct Edge {
     from: String,
     to: String,
     relation: String,
+    evidence: String,
+    confidence: f32,
 }
 
 fn mermaid_label(value: &str) -> String {
@@ -75,20 +78,27 @@ fn render_mermaid(graph: &Graph) -> String {
     output
 }
 
-fn load(db: &Database, project: &str) -> AppResult<(Graph, String)> {
+fn insert_edge(edges: &mut BTreeMap<(String, String, String), Edge>, edge: Edge) {
+    edges
+        .entry((edge.from.clone(), edge.to.clone(), edge.relation.clone()))
+        .or_insert(edge);
+}
+
+fn load(db: &Database, project: &str, regenerate: bool) -> AppResult<(Graph, String)> {
     crate::wiki::scope_project(db, project)?;
-    let payload = db
+    let active = db
         .with_connection(|connection| {
             Ok(connection
                 .query_row(
-                    "SELECT payload FROM wiki_generations WHERE project_id=?1 AND active=1",
+                    "SELECT id,payload FROM wiki_generations WHERE project_id=?1 AND active=1",
                     [project],
-                    |row| row.get::<_, String>(0),
+                    |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
                 )
                 .optional()?)
         })?
         .ok_or_else(|| AppError::new("architecture", "Primero genera la Wiki del proyecto."))?;
 
+    let (generation_id, payload) = active;
     let wiki: crate::wiki::Generation = serde_json::from_str(&payload)
         .map_err(|_| AppError::new("architecture", "Wiki almacenada inválida."))?;
     if let Some(cached) = db.with_connection(|connection| {
@@ -96,14 +106,20 @@ fn load(db: &Database, project: &str) -> AppResult<(Graph, String)> {
             .query_row(
                 "SELECT json_payload,mermaid FROM architecture_generations
                  WHERE project_id=?1 AND revision=?2 AND engine=?3",
-                rusqlite::params![project, wiki.revision, ENGINE],
+                rusqlite::params![
+                    project,
+                    format!("{}:generation:{generation_id}", wiki.revision),
+                    ENGINE
+                ],
                 |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
             )
             .optional()?)
     })? {
-        let graph = serde_json::from_str(&cached.0)
-            .map_err(|_| AppError::new("architecture", "Arquitectura almacenada inválida."))?;
-        return Ok((graph, cached.1));
+        if !regenerate {
+            let graph = serde_json::from_str(&cached.0)
+                .map_err(|_| AppError::new("architecture", "Arquitectura almacenada inválida."))?;
+            return Ok((graph, cached.1));
+        }
     }
 
     let mut nodes = vec![Node {
@@ -111,7 +127,8 @@ fn load(db: &Database, project: &str) -> AppResult<(Graph, String)> {
         label: project.into(),
         kind: "project".into(),
     }];
-    let mut edges = Vec::new();
+    let mut edges = BTreeMap::<(String, String, String), Edge>::new();
+    let mut node_ids = BTreeSet::from(["project".to_owned()]);
     let mut directories = HashMap::<String, String>::new();
     for file in wiki.tree {
         let mut parent_id = "project".to_owned();
@@ -124,62 +141,84 @@ fn load(db: &Database, project: &str) -> AppResult<(Graph, String)> {
             parent_path.push_str(part);
             let directory_id = format!("directory:{parent_path}");
             if !directories.contains_key(&parent_path) {
-                nodes.push(Node {
-                    id: directory_id.clone(),
-                    label: (*part).into(),
-                    kind: "directory".into(),
-                });
+                if node_ids.insert(directory_id.clone()) {
+                    nodes.push(Node {
+                        id: directory_id.clone(),
+                        label: (*part).into(),
+                        kind: "directory".into(),
+                    });
+                }
                 directories.insert(parent_path.clone(), directory_id.clone());
             }
             let current_id = directories.get(&parent_path).unwrap().clone();
-            edges.push(Edge {
+            let edge = Edge {
                 from: current_id.clone(),
-                to: parent_id,
+                to: parent_id.clone(),
                 relation: "directory-in-project".into(),
-            });
+                evidence: parent_path.clone(),
+                confidence: 1.0,
+            };
+            insert_edge(&mut edges, edge);
             parent_id = current_id;
         }
 
         let file_id = format!("file:{}", file.path);
-        nodes.push(Node {
-            id: file_id.clone(),
-            label: file.path.clone(),
-            kind: "file".into(),
-        });
+        if node_ids.insert(file_id.clone()) {
+            nodes.push(Node {
+                id: file_id.clone(),
+                label: file.path.clone(),
+                kind: "file".into(),
+            });
+        }
         let language = file.language.clone();
-        nodes.push(Node {
-            id: format!("language:{}:{}", file.path, language),
-            label: language.clone(),
-            kind: "language".into(),
-        });
-        edges.push(Edge {
+        let language_id = format!("language:{}:{}", file.path, language);
+        if node_ids.insert(language_id.clone()) {
+            nodes.push(Node {
+                id: language_id.clone(),
+                label: language.clone(),
+                kind: "language".into(),
+            });
+        }
+        let edge = Edge {
             from: file_id.clone(),
-            to: parent_id,
+            to: parent_id.clone(),
             relation: "file-in-directory".into(),
-        });
-        edges.push(Edge {
-            from: format!("language:{}:{}", file.path, language),
+            evidence: file.path.clone(),
+            confidence: 1.0,
+        };
+        insert_edge(&mut edges, edge);
+        let edge = Edge {
+            from: language_id,
             to: file_id.clone(),
             relation: "language-of-file".into(),
-        });
+            evidence: format!("{} ({})", file.path, language),
+            confidence: 1.0,
+        };
+        insert_edge(&mut edges, edge);
         for (index, symbol) in file.symbols.into_iter().enumerate() {
             let symbol_id = format!("symbol:{}:{index}", file.path);
-            nodes.push(Node {
-                id: symbol_id.clone(),
-                label: format!("{} {}", symbol.kind, symbol.name),
-                kind: "symbol".into(),
-            });
-            edges.push(Edge {
+            if node_ids.insert(symbol_id.clone()) {
+                nodes.push(Node {
+                    id: symbol_id.clone(),
+                    label: format!("{} {}", symbol.kind, symbol.name),
+                    kind: "symbol".into(),
+                });
+            }
+            let edge = Edge {
                 from: symbol_id,
                 to: file_id.clone(),
                 relation: "symbol-in-file".into(),
-            });
+                evidence: format!("{}:{}", file.path, symbol.line),
+                confidence: 1.0,
+            };
+            insert_edge(&mut edges, edge);
         }
     }
 
     let graph = Graph {
         project: project.into(),
-        revision: wiki.revision,
+        revision: format!("{}:generation:{generation_id}", wiki.revision),
+        wiki_generation: generation_id,
         engine: ENGINE.into(),
         providers: vec![
             Provider {
@@ -199,7 +238,7 @@ fn load(db: &Database, project: &str) -> AppResult<(Graph, String)> {
             },
         ],
         nodes,
-        edges,
+        edges: edges.into_values().collect(),
         unavailable_relations: vec![
             "imports".into(),
             "calls".into(),
@@ -226,7 +265,7 @@ pub fn architecture_get(
     db: tauri::State<'_, Database>,
     project: String,
 ) -> AppResult<serde_json::Value> {
-    let (graph, mermaid) = load(db.inner(), &project)?;
+    let (graph, mermaid) = load(db.inner(), &project, false)?;
     Ok(serde_json::json!({ "graph": graph, "mermaid": mermaid }))
 }
 
@@ -235,7 +274,8 @@ pub fn architecture_generate(
     db: tauri::State<'_, Database>,
     project: String,
 ) -> AppResult<serde_json::Value> {
-    architecture_get(db, project)
+    let (graph, mermaid) = load(db.inner(), &project, true)?;
+    Ok(serde_json::json!({ "graph": graph, "mermaid": mermaid }))
 }
 
 #[cfg(test)]
@@ -247,6 +287,7 @@ mod tests {
         let graph = Graph {
             project: "p".into(),
             revision: "sha".into(),
+            wiki_generation: 1,
             engine: ENGINE.into(),
             providers: vec![],
             nodes: vec![Node {
@@ -261,5 +302,45 @@ mod tests {
         assert!(mermaid.starts_with("graph TD\n  node0[\""));
         assert!(!mermaid.contains("\n click"));
         assert!(mermaid.contains("#quot;"));
+    }
+
+    #[test]
+    fn edge_dedup_is_deterministic_relation_aware_and_preserves_cycles() {
+        let edge = |from: &str, to: &str, relation: &str, evidence: &str| Edge {
+            from: from.into(),
+            to: to.into(),
+            relation: relation.into(),
+            evidence: evidence.into(),
+            confidence: 1.0,
+        };
+        let mut edges = BTreeMap::new();
+        insert_edge(&mut edges, edge("a", "b", "depends", "first"));
+        insert_edge(&mut edges, edge("a", "b", "depends", "duplicate"));
+        insert_edge(&mut edges, edge("a", "b", "imports", "other relation"));
+        insert_edge(&mut edges, edge("b", "a", "depends", "cycle"));
+        let ordered: Vec<_> = edges.into_values().collect();
+        assert_eq!(ordered.len(), 3);
+        assert_eq!(ordered[0].evidence, "first");
+        assert_eq!(ordered[0].relation, "depends");
+        assert_eq!(ordered[1].relation, "imports");
+        assert_eq!(
+            (ordered[2].from.as_str(), ordered[2].to.as_str()),
+            ("b", "a")
+        );
+
+        let mut reverse = BTreeMap::new();
+        insert_edge(&mut reverse, edge("b", "a", "depends", "cycle"));
+        insert_edge(&mut reverse, edge("a", "b", "imports", "other relation"));
+        insert_edge(&mut reverse, edge("a", "b", "depends", "first"));
+        assert_eq!(
+            ordered
+                .iter()
+                .map(|e| (&e.from, &e.to, &e.relation))
+                .collect::<Vec<_>>(),
+            reverse
+                .values()
+                .map(|e| (&e.from, &e.to, &e.relation))
+                .collect::<Vec<_>>()
+        );
     }
 }
