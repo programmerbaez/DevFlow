@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseFlowchart } from './mermaidPreview';
+import { parseFlowchart } from './mermaidFlowchartParser';
 describe('safe Mermaid subset', () => {
   it('reads flowchart labels, labelled edges and deduplicates them', () => {
     const graph = parseFlowchart('flowchart TD\nA["Frontend"] -->|IPC| B[Backend]\nA -->|IPC| B');

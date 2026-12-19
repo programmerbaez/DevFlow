@@ -1,5 +1,5 @@
 import { useId, useMemo, useState } from 'react';
-import { parseFlowchart } from './mermaidPreview';
+import { parseFlowchart } from './mermaidFlowchartParser';
 import { useProduct } from './context';
 
 export function MermaidPreview({ source }: { source: string }) {

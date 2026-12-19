@@ -2,6 +2,8 @@
 
 ## Cambios sin publicar
 
+- Corrección de empaquetado y comprobación TypeScript en macOS y Windows: el parser Mermaid usa un nombre distinto al componente visual, evitando colisiones de importación sin extensión en sistemas de archivos que ignoran mayúsculas. Prueba de regresión de rutas de módulos.
+
 - Nueva identidad Formyx (antes DevFlow): logo original de hormiga, iconos nativos macOS/Windows, título de ventana, onboarding, barra lateral, Wiki, Acerca de y documentación. Paleta violeta por defecto en claro/oscuro; las preferencias guardadas conservan su valor.
 - Se mantienen identificador Tauri, crate/binario Rust, rutas SQLite, Keychain/Credential Manager, Client ID de GitHub y formato de intercambio para proteger la continuidad de datos. Versión 1.0.0 sin cambios; empaquetado nativo pendiente.
 
