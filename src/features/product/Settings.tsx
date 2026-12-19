@@ -53,6 +53,24 @@ const GITHUB_KINDS = ['issues', 'pulls', 'commits', 'branches', 'releases', 'mil
 
 export function Settings() {
   const c = useProduct();
+  const [providers, setProviders] = useState<{ id: string; name: string; capabilities: string[]; available: boolean; version: string | null; configuration: string[]; supportsPrivateRepositories: boolean; limits: string[]; connectionState: string }[]>([]);
+  const [defaultProvider, setDefaultProvider] = useState('local_static');
+  const [providerState, setProviderState] = useState<Record<string, string>>({});
+  useEffect(() => {
+    void Promise.all([api<typeof providers>('analysis_providers_list'), api<string>('analysis_provider_get')])
+      .then(([items, selected]) => { setProviders(items); setDefaultProvider(selected); })
+      .catch((e) => setProviderState({ error: String(e) }));
+  }, []);
+  const checkProvider = async (id: string) => {
+    setProviderState((s) => ({ ...s, [id]: 'checking' }));
+    try {
+      const state = await api<string>('analysis_provider_check', { providerId: id });
+      const items = await api<typeof providers>('analysis_providers_list');
+      setProviders(items);
+      setProviderState((s) => ({ ...s, [id]: state }));
+    }
+    catch (e) { setProviderState((s) => ({ ...s, [id]: `error: ${String(e)}` })); }
+  };
   const [storage, setStorage] = useState<DatabaseInfo | null>(null);
   const [backups, setBackups] = useState<BackupList | null>(null);
   const [error, setError] = useState('');
@@ -138,6 +156,44 @@ export function Settings() {
             {c.t('Restaurar la última vista al abrir la aplicación', 'Restore last view on launch')}
           </label>
         </div>
+      </div>
+
+      <div className="module section-space">
+        <h2>{c.t('Proveedores de análisis', 'Analysis providers')}</h2>
+        <p className="muted">{c.t('El proveedor local permanece como opción predeterminada. GitDiagram recibe únicamente el identificador de repositorio público tras autorización explícita.', 'Local analysis remains the default. GitDiagram receives only a public repository identifier after explicit consent.')}</p>
+        <label>
+          <span>{c.t('Proveedor predeterminado', 'Default provider')}</span>
+          <select value={defaultProvider} onChange={(e) => {
+            const id = e.target.value;
+            void api('analysis_provider_set', { providerId: id }).then(() => setDefaultProvider(id)).catch((err) => setProviderState((s) => ({ ...s, error: String(err) })));
+          }}>
+            {providers.filter((p) => p.available && p.id !== 'deepwiki').map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+          </select>
+        </label>
+        {providers.map((p) => <article className="record-row" key={p.id}>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <strong>{p.name}</strong> · <span className="muted">{!p.available
+              ? c.t('No disponible', 'Unavailable')
+              : providerState[p.id] === 'checking'
+                ? c.t('Comprobando…', 'Checking…')
+                : providerState[p.id]?.startsWith('error:')
+                  ? `${c.t('Error', 'Error')}: ${providerState[p.id].slice(7)}`
+                  : providerState[p.id]
+                    ? providerState[p.id] === 'connected' ? c.t('Conectado', 'Connected') : c.t('Disponible localmente', 'Available locally')
+                    : p.connectionState === 'connected' ? c.t('Conectado', 'Connected')
+                      : p.connectionState === 'failed' ? c.t('Falló la conexión', 'Connection failed')
+                        : p.connectionState === 'not_checked' ? c.t('Sin comprobar', 'Not checked')
+                          : p.connectionState === 'available' ? c.t('Disponible localmente', 'Available locally')
+                            : p.connectionState === 'unsupported' ? c.t('No compatible', 'Unsupported') : p.connectionState}</span>
+            <p className="muted">{c.t('Versión', 'Version')}: {p.version ?? c.t('no comprobada', 'unknown')}</p>
+            <p className="muted">{p.capabilities.join(', ') || c.t('Sin capacidades disponibles', 'No capabilities available')} · {p.supportsPrivateRepositories ? c.t('Admite repositorios privados', 'Private repositories supported') : c.t('Solo repositorios públicos', 'Public repositories only')}</p>
+            {p.configuration.length > 0 && <p className="muted">{c.t('Requisitos', 'Requirements')}: {p.configuration.join(', ')}</p>}
+            {p.limits.map((limit) => <small className="muted" key={limit}>{limit} </small>)}
+          </div>
+          {p.available && <button type="button" disabled={providerState[p.id] === 'checking'} onClick={() => void checkProvider(p.id)}>{c.t('Verificar conexión', 'Check connection')}</button>}
+          {providerState[p.id]?.startsWith('error:') && <span role="alert" className="danger">{providerState[p.id]}</span>}
+        </article>)}
+        {providerState.error && <p role="alert" className="danger">{providerState.error}</p>}
       </div>
 
       <div className="module section-space">

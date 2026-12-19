@@ -1,5 +1,6 @@
 mod commands;
 pub mod architecture;
+pub mod analysis_providers;
 pub mod database;
 pub mod domain;
 pub mod errors;
@@ -75,9 +76,17 @@ pub fn run() -> tauri::Result<()> {
             wiki::wiki_set_source,
             wiki::wiki_get_state,
             wiki::wiki_generate,
-            wiki::wiki_cancel
-            ,architecture::architecture_get,
-            architecture::architecture_generate
+            wiki::wiki_cancel,
+            architecture::architecture_get,
+            architecture::architecture_generate,
+            analysis_providers::analysis_providers_list,
+            analysis_providers::analysis_provider_get,
+            analysis_providers::analysis_provider_set,
+            analysis_providers::analysis_provider_clear,
+            analysis_providers::analysis_project_provider_override_get,
+            analysis_providers::analysis_provider_check,
+            analysis_providers::analysis_gitdiagram_query,
+            analysis_providers::analysis_external_result_get,
         ])
         .run(tauri::generate_context!())
 }

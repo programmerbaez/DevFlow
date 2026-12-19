@@ -14,7 +14,35 @@ type Graph = {
 type Result = { graph: Graph; mermaid: string };
 
 export function Architecture() {
-  const { project, t } = useProduct();
+  const { project, t, data } = useProduct();
+  type External = { provider: string; project: string; revision: string | null; fetchedAt: string; formatVersion: number; source: string; repository: string; diagramUrl: string | null; githubUrl: string | null; limitations: string[]; summary: string; components: string[]; relationships: string[]; explanations: string[]; mermaid: string | null };
+  const [external, setExternal] = useState<External | null>(null);
+  const [consent, setConsent] = useState(false);
+  const [provider, setProvider] = useState('local_static');
+  const [externalError, setExternalError] = useState('');
+  const [repo, setRepo] = useState('');
+  const [externalBusy, setExternalBusy] = useState(false);
+  const linkedRepo = project ? data.github_repositories.find((row) => row.project_id === project.id) : undefined;
+  const repositoryUrl = linkedRepo && !linkedRepo.is_private ? String(linkedRepo.full_name ?? '') : '';
+  const currentProjectId = useRef(project?.id);
+  currentProjectId.current = project?.id;
+  useEffect(() => {
+    if (!project) { setExternal(null); setProvider('local_static'); setRepo(''); return; }
+    let active = true;
+    setExternal(null); setConsent(false); setExternalError(''); setRepo(''); setExternalBusy(false);
+    void Promise.all([
+      api<string>('analysis_provider_get', { project: project.id }),
+      api<External | null>('analysis_external_result_get', { project: project.id, providerId: 'gitdiagram' }),
+    ]).then(([selected, cached]) => {
+      if (!active) return;
+      setProvider(selected); setExternal(cached);
+    }).catch((e) => { if (active) setExternalError(errorText(e)); });
+    return () => { active = false; };
+  }, [project]);
+  useEffect(() => {
+    setRepo(/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(repositoryUrl) ? repositoryUrl : '');
+    setConsent(false);
+  }, [repositoryUrl]);
   const [result, setResult] = useState<Result | null>(null);
   const [error, setError] = useState('');
   const [query, setQuery] = useState('');
@@ -133,6 +161,34 @@ export function Architecture() {
     }
   };
   return <section className="module">
+    <div className="module">
+      <h3>{t('Resultado externo · GitDiagram', 'External result · GitDiagram')}</h3>
+      <p className="muted">{t('El contenido se muestra como texto sin ejecutar Mermaid. La revisión no está verificada.', 'Content is displayed as plain text; Mermaid is not executed. The revision is unverified.')}</p>
+      {external && <div>
+        <p>{t('Obtenido', 'Fetched')}: {external.fetchedAt} · {t('Revisión', 'Revision')}: {external.revision ?? t('no verificada', 'unverified')} · {t('Formato', 'Format')} v{external.formatVersion}</p>
+        <p>{t('Repositorio', 'Repository')}: {external.repository} · {t('Fuente', 'Source')}: {external.source}</p>
+        <h4>{t('Resumen', 'Summary')}</h4><pre style={{ whiteSpace: 'pre-wrap' }}>{external.summary}</pre>
+        {[...external.components, ...external.relationships, ...external.explanations].map((line, i) => <p key={i}>{line}</p>)}
+        {external.mermaid && <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{external.mermaid}</pre>}
+        {external.limitations.map((line) => <p className="muted" key={line}>{line}</p>)}
+      </div>}
+      {!external && <p className="muted">{t('No hay resultado externo guardado; el grafo local sigue disponible abajo.', 'No saved external result; the local graph remains available below.')}</p>}
+      {provider === 'gitdiagram' && repo && <>
+        <label className="inline-check"><input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} />
+          {t(`Autorizo enviar ${repo} a GitDiagram, servicio público. No se envían código fuente ni token de GitHub.`, `I authorize sending ${repo} to public GitDiagram. No source code or GitHub token is sent.`)}
+        </label>
+        <button type="button" disabled={!consent || externalBusy} onClick={() => {
+          setExternalError(''); setExternalBusy(true);
+          const projectId = project?.id;
+          if (!projectId) return;
+          void api<External>('analysis_gitdiagram_query', { project: projectId, consent: true, confirmedRepository: repo })
+            .then((value) => { if (currentProjectId.current === projectId) setExternal(value); })
+            .catch((e) => { if (currentProjectId.current === projectId) setExternalError(errorText(e)); })
+            .finally(() => { if (currentProjectId.current === projectId) setExternalBusy(false); });
+        }}>{externalBusy ? t('Consultando…', 'Querying…') : t('Consultar GitDiagram', 'Query GitDiagram')}</button>
+      </>}
+      {externalError && <p role="alert" className="error-banner">{externalError}</p>}
+    </div>
     <div className="section-heading"><div><h2>{t('Arquitectura', 'Architecture')}</h2><p className="muted">{t('Grafo estructural de la Wiki activa; no infiere imports ni llamadas.', 'Structural graph from the active Wiki; imports and calls are not inferred.')}</p></div>
       <button type="button" disabled={busy} onClick={() => void load(true)}>{busy ? t('Generando…', 'Generating…') : t('Generar', 'Generate')}</button>
     </div>

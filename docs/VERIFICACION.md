@@ -11,7 +11,7 @@
 | Architecture | `src-tauri/src/architecture.rs`, `src/features/product/Architecture.tsx` | `static-tree-v2`: grafo estructural determinista con evidencia/confianza y caché por generación Wiki. UI jerárquica acotada y protección contra respuestas de proyecto obsoletas. Sin validación visual/Tauri nativa |
 | Distribución/plataformas | Requisitos y scripts documentados | No se afirma prueba nativa, Monterey, Windows, ARM, empaquetado ni firma |
 
-### Resultados ejecutados para esta actualización
+### Resultados de la actualización anterior de Architecture
 
 - `npm run check` — correcto, TypeScript y ESLint.
 - `npm run test` — correcto: 9 pruebas Vitest.
@@ -22,7 +22,7 @@
 - `rustfmt --edition 2021 --check src-tauri/src/architecture.rs` — correcto.
 - `git diff --check` — correcto.
 
-Architecture lee la generación Wiki activa; `architecture_get` consulta caché por proyecto/revisión/id de generación/engine y `architecture_generate` fuerza regeneración. `static-tree-v2` produce nodos estructurales de proyecto, directorio, archivo, lenguaje y símbolo; claves deterministas deduplican nodos y aristas y cada arista estructural incluye evidencia y confianza. La UI ignora respuestas antiguas al cambiar de proyecto, limita el dibujo a 300 nodos visibles, dispone nodos en niveles jerárquicos y ofrece búsqueda, filtro por tipo, selección, zoom/desplazamiento, pantalla completa y exportación Mermaid/SVG/PNG. DeepWiki-Open/GitDiagram no están integrados; no se envían fuentes.
+Architecture lee la generación Wiki activa; `architecture_get` consulta caché por proyecto/revisión/id de generación/engine y `architecture_generate` fuerza regeneración. `static-tree-v2` produce nodos estructurales de proyecto, directorio, archivo, lenguaje y símbolo; claves deterministas deduplican nodos y aristas y cada arista estructural incluye evidencia y confianza. La UI ignora respuestas antiguas al cambiar de proyecto, limita el dibujo a 300 nodos visibles, dispone nodos en niveles jerárquicos y ofrece búsqueda, filtro por tipo, selección, zoom/desplazamiento, pantalla completa y exportación Mermaid/SVG/PNG. La consulta externa GitDiagram se describe a continuación.
 
 ## Resultados ejecutados
 
@@ -41,7 +41,34 @@ En el entorno de desarrollo actual:
 
 El grafo usa únicamente la generación Wiki activa, sin volver a leer ni enviar el código fuente. Representa pertenencia estructural de directorios, archivos, lenguaje y símbolos según el índice Wiki; la evidencia/confianza se refiere a esas relaciones estructurales, no a resolución semántica. Imports, exports, llamadas, componentes, herencia/interfaces, comunicación frontend-backend, comandos Tauri, rutas/controladores, servicios/repositorios, relaciones de bases de datos y servicios externos no están implementados como relaciones o diagramas inferidos. Los flujos de datos tampoco se deducen. La caché se separa por proyecto, revisión, id de generación Wiki y versión del motor; no hay política de poda/retención de generaciones antiguas. Si no existe Wiki activa, se solicita generarla primero.
 
-La UI dispone organización jerárquica sencilla (no Dagre/ELK), lista y límite de 300 nodos visibles, búsqueda, filtro de nodos, selección, zoom/desplazamiento, fullscreen y exportaciones Mermaid/SVG/PNG. PNG clona SVG, sustituye algunos colores variables y limita canvas a 4096 px/16 MP; las exportaciones no tienen validación automatizada integral ni prueba en WebView nativo. No se implementan agrupación plegable, minimapa, enfoque/resaltado de dependencias, filtro de aristas, diagramas alternativos ni navegación completa por teclado. DeepWiki-Open y GitDiagram no tienen adaptadores funcionales: no se envía información a esos servicios. Persisten pendientes pruebas específicas de aislamiento/cache y cambio rápido de proyecto, además de uso con WebView real y validación manual de accesibilidad/interacción.
+La UI dispone organización jerárquica sencilla (no Dagre/ELK), lista y límite de 300 nodos visibles, búsqueda, filtro de nodos, selección, zoom/desplazamiento, fullscreen y exportaciones Mermaid/SVG/PNG. PNG clona SVG, sustituye algunos colores variables y limita canvas a 4096 px/16 MP; las exportaciones no tienen validación automatizada integral ni prueba en WebView nativo. No se implementan agrupación plegable, minimapa, enfoque/resaltado de dependencias, filtro de aristas, diagramas alternativos ni navegación completa por teclado. Persisten pendientes pruebas específicas de aislamiento/cache y cambio rápido de proyecto, además de uso con WebView real y validación manual de accesibilidad/interacción.
+
+## Proveedores de análisis externo
+
+El proveedor local es el predeterminado, no envía datos y mantiene disponible el grafo estructural offline. Los ajustes permiten una selección global y una sustitución por proyecto. GitDiagram se consulta solo por acción explícita y consentimiento que nombra el repositorio público vinculado (`owner/repo`); DevFlow envía únicamente ese identificador al endpoint MCP fijo `https://gitdiagram.com/mcp`, no envía código fuente ni token de GitHub. La integración usa Streamable HTTP de MCP (inicialización, notificación `initialized`, JSON/SSE y sesión opcional), acepta solo la herramienta documentada `get_repository_diagram` y no raspa HTML. El artefacto aceptado se normaliza y conserva localmente (último por proyecto/proveedor) para consulta offline; la revisión remota no se verifica y se registra como desconocida. Un resultado ausente o HTTP 429 se comunica sin cambiar silenciosamente al proveedor local; los diagramas Mermaid remotos se muestran como texto, nunca se ejecutan.
+
+GitDiagram publica su código bajo MIT: [repositorio](https://github.com/ahmedkhaleel2004/gitdiagram), [servidor MCP](https://github.com/ahmedkhaleel2004/gitdiagram/blob/main/src/server/mcp/server.ts) y [transporte MCP 2025-03-26](https://modelcontextprotocol.io/specification/2025-03-26/basic/transports). La interfaz consultada es de solo lectura y devuelve diagramas públicos previamente generados; no genera uno nuevo por MCP. El servicio tiene límites/rate limits sin cuota garantizada documentada. No se confirmó una garantía de privacidad o retención del servicio, por lo que la consulta solo se ofrece con consentimiento; no se envían repositorios privados ni credenciales.
+
+DeepWiki-Open también declara MIT ([repositorio oficial](https://github.com/AsyncFuncAI/deepwiki-open)), pero su documentación describe una aplicación/autohospedaje y no una API de consumo pública/MCP estable soportada. Por eso aparece como no disponible y no se incluye un adaptador ficticio, campo de URL ni infraestructura autoinstalada. Ninguno de los dos proyectos ofrece en las fuentes revisadas una matriz oficial de compatibilidad nativa macOS 12/Windows 10; DevFlow no afirma esa compatibilidad sin pruebas de destino.
+
+Prueba de integración reproducible contra el endpoint oficial (solo usa el repositorio público de muestra `fastapi/fastapi`; no usa datos de un proyecto DevFlow):
+
+```sh
+DEVFLOW_GITDIAGRAM_LIVE_TEST=1 cargo test --locked --lib live_gitdiagram_public_fastapi_sample_has_mermaid -- --ignored --nocapture
+```
+
+La prueba está ignorada por defecto para mantener la suite offline. Las limitaciones de cuota, privacidad/retención del servicio y compatibilidad nativa siguen sin verificación independiente.
+
+### Verificación de proveedores
+
+- `npm run check` — correcto, TypeScript y ESLint sin errores ni advertencias.
+- `npm run test` — correcto: 9 pruebas Vitest.
+- `npm run build:web` — correcto: 1846 módulos; chunk JavaScript 548,31 kB, aviso por superar 500 kB.
+- `python3 tests/test_product_schema.py -v` — correcto: 24 pruebas.
+- `cargo test --locked --lib analysis_providers` — correcto: 15 pruebas; 1 prueba live ignorada por defecto.
+- `cargo test --locked` — correcto: 54 pruebas; 1 ignorada.
+- `DEVFLOW_GITDIAGRAM_LIVE_TEST=1 cargo test --locked --lib live_gitdiagram_public_fastapi_sample_has_mermaid -- --ignored --nocapture` — correcto: 1 prueba live contra el repositorio público de muestra `fastapi/fastapi`, con normalización por el cliente de producción.
+- `rustfmt --edition 2021 --check src-tauri/src/analysis_providers.rs` y `git diff --check` — correctos.
 
 ## Wiki (validación limitada)
 
